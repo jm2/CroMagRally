@@ -98,13 +98,15 @@ fileIsCorrupt:
 }
 
 
-/********* UPGRADE V1 PREFS ***********/
+/********* UPGRADE V1 / V2 PREFS ***********/
 //
-// Keeps every v1 setting. The fields v2 added start from their defaults.
+// Keeps every older setting. Fields added in newer versions start from their defaults.
 //
 
 _Static_assert(sizeof(((PrefsType*)0)->bindings) == sizeof(((PrefsTypeV1*)0)->bindings), "v1 bindings copy whole");
 _Static_assert(sizeof(((PrefsType*)0)->playerName) == sizeof(((PrefsTypeV1*)0)->playerName), "v1 name copies whole");
+_Static_assert(sizeof(((PrefsType*)0)->bindings) == sizeof(((PrefsTypeV2*)0)->bindings), "v2 bindings copy whole");
+_Static_assert(sizeof(((PrefsType*)0)->playerName) == sizeof(((PrefsTypeV2*)0)->playerName), "v2 name copies whole");
 
 static void UpgradePrefsV1(PrefsType* prefs, const PrefsTypeV1* v1, const PrefsType* defaults)
 {
@@ -127,12 +129,35 @@ static void UpgradePrefsV1(PrefsType* prefs, const PrefsTypeV1* v1, const PrefsT
 	SDL_memcpy(prefs->playerName, v1->playerName, sizeof(prefs->playerName));
 }
 
+static void UpgradePrefsV2(PrefsType* prefs, const PrefsTypeV2* v2, const PrefsType* defaults)
+{
+	SDL_memcpy(prefs, defaults, sizeof(*prefs));
+
+	prefs->difficulty			= v2->difficulty;
+	prefs->splitScreenMode2P	= v2->splitScreenMode2P;
+	prefs->splitScreenMode3P	= v2->splitScreenMode3P;
+	prefs->language				= v2->language;
+	prefs->tagDuration			= v2->tagDuration;
+	prefs->antialiasingLevel	= v2->antialiasingLevel;
+	prefs->fullscreen			= v2->fullscreen;
+	prefs->displayNumMinus1		= v2->displayNumMinus1;
+	prefs->musicVolumePercent	= v2->musicVolumePercent;
+	prefs->sfxVolumePercent		= v2->sfxVolumePercent;
+	prefs->raceTimer			= v2->raceTimer;
+	SDL_memcpy(prefs->bindings, v2->bindings, sizeof(prefs->bindings));
+	prefs->gamepadRumble		= v2->gamepadRumble;
+	prefs->tournamentProgression = v2->tournamentProgression;
+	SDL_memcpy(prefs->playerName, v2->playerName, sizeof(prefs->playerName));
+	prefs->cpuFill				= v2->cpuFill;
+	prefs->playerLimit			= v2->playerLimit;
+}
+
 
 /********* LOAD PREFS, UPGRADING OLDER LAYOUTS ***********/
 //
-// Loads the current prefs layout, or else a v1 file upgraded to it, so that a new
+// Loads the current prefs layout, or else a v2 or v1 file upgraded to it, so that a new
 // build keeps the settings an older one saved. *upgraded tells the caller to write
-// the file back in the current layout. If neither layout loads, returns the current
+// the file back in the current layout. If no layout loads, returns the current
 // layout's error (e.g. fnfErr on first launch) and leaves prefs undefined.
 //
 
@@ -146,6 +171,15 @@ OSErr LoadPrefsFile(const char* filename, PrefsType* prefs, const PrefsType* def
 	OSErr err = LoadUserDataFile(filename, PREFS_MAGIC, sizeof(*prefs), (Ptr) prefs);
 	if (err == noErr)
 		return noErr;
+
+	PrefsTypeV2 v2;
+	if (LoadUserDataFile(filename, PREFS_MAGIC_V2, sizeof(v2), (Ptr) &v2) == noErr)
+	{
+		UpgradePrefsV2(prefs, &v2, defaults);
+		*upgraded = true;
+		SDL_Log("Upgraded '%s' from the v2 prefs layout", filename);
+		return noErr;
+	}
 
 	PrefsTypeV1 v1;
 	if (LoadUserDataFile(filename, PREFS_MAGIC_V1, sizeof(v1), (Ptr) &v1) != noErr)
