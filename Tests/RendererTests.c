@@ -199,12 +199,40 @@ static void TestTextureConversion(void) {
                                    true, ramp8, ramp5, out));
 }
 
+static void TestAchievedRefreshRate(void) {
+  // ProMotion 120 Hz running smoothly (minor swap jitter still reports 120)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 118) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 119, 119) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 121, 120) == 120);
+
+  // ProMotion 120 Hz in Low Power Mode / Limit Frame Rate (CADisplayLink grants 60)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 60, 60) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 59, 59) == 60);
+
+  // ProMotion 120 Hz device sustaining only 60 FPS (e.g. capped or throttled)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 60) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 58) == 60);
+
+  // ProMotion 120 Hz device granted 80 Hz
+  CHECK(OGL_SelectAchievedRefreshRate(120, 80, 80) == 80);
+
+  // Standard 60 Hz panel never reports above panel max
+  CHECK(OGL_SelectAchievedRefreshRate(60, 120, 120) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(60, 60, 60) == 60);
+
+  // Startup before samples arrive falls back to displayMaxHz (or 60)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 0, 0) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(60, 0, 0) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(0, 0, 0) == 60);
+}
+
 int main(void) {
   TestOrthoMatrix();
   TestMatrixPostMultiplyOrder();
   TestNormalMatrix();
   TestLightDirectionTransform();
   TestTextureConversion();
+  TestAchievedRefreshRate();
   printf("PASS: RendererTests\n");
   return 0;
 }

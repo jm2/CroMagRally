@@ -15,6 +15,8 @@ Run every command below from the repository root (the directory containing
 ./build_ios.sh simulator
 ```
 
+`build_ios.sh` automatically downloads and SHA-256 verifies the pinned ANGLE (Metal backend) XCFrameworks from [jm2/angle-ios](https://github.com/jm2/angle-ios) into `cache/angle-ios/` on the first run. To use a local/offline ANGLE build instead, set `ANGLE_IOS_DIR=/path/to/angle-ios`.
+
 ## Quick Build (Device)
 
 ```bash
@@ -39,13 +41,17 @@ it has been signed for the destination device.
 ### 1. Configure CMake
 
 ```bash
-# For iOS Simulator
+# For iOS Simulator (set ANGLE_IOS_DIR to an extracted jm2/angle-ios release)
 cmake -G Xcode -S . -B build-ios-simulator \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT=iphonesimulator \
     -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-    -DBUILD_SDL_FROM_SOURCE=ON
+    -DBUILD_SDL_FROM_SOURCE=ON \
+    -DSDL_STATIC=ON \
+    -DSDL_SHARED=OFF \
+    -DCMR_USE_IOS_ANGLE=ON \
+    -DCMR_ANGLE_IOS_DIR="$ANGLE_IOS_DIR"
 
 # For iOS Device
 cmake -G Xcode -S . -B build-ios-device \
@@ -53,7 +59,11 @@ cmake -G Xcode -S . -B build-ios-device \
     -DCMAKE_OSX_SYSROOT=iphoneos \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-    -DBUILD_SDL_FROM_SOURCE=ON
+    -DBUILD_SDL_FROM_SOURCE=ON \
+    -DSDL_STATIC=ON \
+    -DSDL_SHARED=OFF \
+    -DCMR_USE_IOS_ANGLE=ON \
+    -DCMR_ANGLE_IOS_DIR="$ANGLE_IOS_DIR"
 ```
 
 ### 2. Build with Xcode
@@ -96,6 +106,8 @@ The modern iOS asset catalog only requires the 1024×1024 icon; Xcode generates 
 - Ensure you're building for both architectures: `x86_64;arm64`
 - Some simulators run x86_64 via Rosetta
 
-### OpenGL ES errors
-- The game uses a native shader-based OpenGL ES 3.0 renderer (no gl4es translation layer)
-- Check Xcode console output for any shader compilation or OpenGL error diagnostics
+### OpenGL ES / ANGLE (Metal) notes
+- iOS runs the shader-based OpenGL ES 3.0 renderer over Chromium ANGLE's Metal backend (`libEGL.framework` and `libGLESv2.framework` embedded in `CroMagRally.app/Frameworks/`), enabling 120 Hz ProMotion via `CAMetalLayer` + `CADisplayLink`
+- Apple's deprecated `OpenGLES.framework` is not linked on iOS (`SDL_OPENGLES=OFF`); AltStore/Sideloadly re-sign both embedded frameworks automatically inside the unsigned `.ipa`
+- On ProMotion devices, verify 120 Hz presentation via Xcode's Metal Performance HUD or Instruments (or the in-game `F8` debug overlay with a keyboard)
+- Check Xcode console output for `ANGLE:` and `OGL: Context ready:` diagnostics

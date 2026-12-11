@@ -79,6 +79,8 @@ unset(_sdl_static_default)
 
 option(SANITIZE "Build with asan/ubsan" OFF)
 option(CMR_USE_GLES3 "Use OpenGL ES 3.0 instead of desktop OpenGL (Linux)" OFF)
+option(CMR_USE_IOS_ANGLE "Use ANGLE (Metal backend) instead of Apple OpenGLES on iOS" ON)
+set(CMR_ANGLE_IOS_DIR "" CACHE PATH "Path to extracted angle-ios directory (libEGL.xcframework, libGLESv2.xcframework, include/)")
 set(CMR_MACOS_CODE_SIGN_IDENTITY "" CACHE STRING
 	"Code-signing identity for macOS release builds; leave empty for unsigned local builds")
 
@@ -163,6 +165,12 @@ else()
 		set(SDL_SHARED ON CACHE BOOL "" FORCE)
 	endif()
 
+	if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMR_USE_IOS_ANGLE)
+		# Prevent SDL3 from transitively linking Apple's OpenGLES.framework, which
+		# would shadow ANGLE's libGLESv2.framework gl* symbols at link time.
+		set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+	endif()
+
 	message("Building SDL3 from source: " ${CMR_SDL_SOURCE_DIR})
 	add_subdirectory("${CMR_SDL_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/extern/SDL3" EXCLUDE_FROM_ALL)
 
@@ -230,7 +238,20 @@ if(WIN32)
 elseif(APPLE)
 	list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns)
 	set_source_files_properties(${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+	if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMR_USE_IOS_ANGLE)
+		if(NOT CMR_ANGLE_IOS_DIR)
+			message(FATAL_ERROR "CMR_USE_IOS_ANGLE=ON requires CMR_ANGLE_IOS_DIR pointing to an extracted angle-ios release (run ./build_ios.sh or pass -DCMR_ANGLE_IOS_DIR=...).")
+		endif()
+		get_filename_component(CMR_ANGLE_IOS_DIR "${CMR_ANGLE_IOS_DIR}" ABSOLUTE)
+		if(NOT EXISTS "${CMR_ANGLE_IOS_DIR}/include/EGL/egl.h"
+		   OR NOT EXISTS "${CMR_ANGLE_IOS_DIR}/libEGL.xcframework"
+		   OR NOT EXISTS "${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework")
+			message(FATAL_ERROR "Invalid CMR_ANGLE_IOS_DIR (${CMR_ANGLE_IOS_DIR}): expected include/EGL/egl.h, libEGL.xcframework, and libGLESv2.xcframework.")
+		endif()
+		enable_language(OBJC)
+		list(APPEND GAME_SOURCES ${GAME_SRCDIR}/3D/OGL_Context_ANGLE.m)
+		set_source_files_properties(${GAME_SRCDIR}/3D/OGL_Context_ANGLE.m PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		# tvOS-only NSUserDefaults storage bridge (the Caches dir SDL_GetPrefPath returns is
 		# purgeable). Objective-C, so it isn't matched by the .c/.cpp/.h glob above.
 		enable_language(OBJC)
@@ -371,7 +392,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 	target_link_libraries(${GAME_TARGET} PRIVATE
 		"-framework Foundation"
 		"-framework UIKit"
-		"-framework OpenGLES"
 		"-framework QuartzCore"
 		"-framework CoreMotion"
 		"-framework GameController"
@@ -381,6 +401,35 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 		"-framework CoreGraphics"
 		"-framework Metal"
 	)
+	if(CMR_USE_IOS_ANGLE)
+		target_compile_definitions(${GAME_TARGET} PRIVATE CMR_IOS_ANGLE=1)
+		target_include_directories(${GAME_TARGET} PRIVATE "${CMR_ANGLE_IOS_DIR}/include")
+		if(CMAKE_GENERATOR STREQUAL "Xcode")
+			target_link_libraries(${GAME_TARGET} PRIVATE
+				"${CMR_ANGLE_IOS_DIR}/libEGL.xcframework"
+				"${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework"
+			)
+		else()
+			if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator|Simulator")
+				set(_cmr_angle_slice "ios-arm64_x86_64-simulator")
+			else()
+				set(_cmr_angle_slice "ios-arm64")
+			endif()
+			set(_cmr_angle_egl_fw "${CMR_ANGLE_IOS_DIR}/libEGL.xcframework/${_cmr_angle_slice}/libEGL.framework")
+			set(_cmr_angle_gles_fw "${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework/${_cmr_angle_slice}/libGLESv2.framework")
+			target_link_libraries(${GAME_TARGET} PRIVATE
+				"${_cmr_angle_egl_fw}"
+				"${_cmr_angle_gles_fw}"
+			)
+			add_custom_command(TARGET ${GAME_TARGET} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:${GAME_TARGET}>/Frameworks"
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "${_cmr_angle_egl_fw}" "$<TARGET_BUNDLE_DIR:${GAME_TARGET}>/Frameworks/libEGL.framework"
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "${_cmr_angle_gles_fw}" "$<TARGET_BUNDLE_DIR:${GAME_TARGET}>/Frameworks/libGLESv2.framework"
+			)
+		endif()
+	else()
+		target_link_libraries(${GAME_TARGET} PRIVATE "-framework OpenGLES")
+	endif()
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
@@ -480,16 +529,29 @@ endif()
 
 # iOS-specific bundle properties
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+	set(_cmr_ios_deployment_target "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+	if(NOT _cmr_ios_deployment_target)
+		set(_cmr_ios_deployment_target "13.0")
+	endif()
 	set_target_properties(${GAME_TARGET} PROPERTIES
 		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/iOSBuild/CroMagRally/Info.plist"
+		XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "@executable_path/Frameworks"
+		BUILD_RPATH "@executable_path/Frameworks"
 		XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"	# iPhone and iPad
-		XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "13.0"
+		XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "${_cmr_ios_deployment_target}"
 		XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
 		XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchStoryboardName "LaunchScreen"
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${GAME_IDENTIFIER}
 		XCODE_ATTRIBUTE_MARKETING_VERSION ${GAME_VERSION}
 		XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION ${APPLE_BUILD_NUMBER}
 	)
+	if(CMR_USE_IOS_ANGLE AND CMAKE_GENERATOR STREQUAL "Xcode")
+		set_target_properties(${GAME_TARGET} PROPERTIES
+			XCODE_EMBED_FRAMEWORKS "${CMR_ANGLE_IOS_DIR}/libEGL.xcframework;${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework"
+			XCODE_EMBED_FRAMEWORKS_CODE_SIGN_ON_COPY "YES"
+			XCODE_EMBED_FRAMEWORKS_REMOVE_HEADERS_ON_COPY "YES"
+		)
+	endif()
 	
 	# Add iOS resources to bundle
 	target_sources(${GAME_TARGET} PRIVATE

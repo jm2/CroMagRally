@@ -13,10 +13,14 @@
 #include "ogl_renderer_math.h"
 #include "pillarbox.h"
 #include "stb_image.h"
+#if defined(CMR_IOS_ANGLE)
+#include "ogl_context_ios_angle.h"
+#endif
 #include <math.h>
 #include <stddef.h>
 
 extern SDL_Window *gSDLWindow;
+extern int gCurrentAntialiasingLevel;
 
 _Static_assert(sizeof(OGLColorBGRA16) == 2,
                "OGLColorBGRA16 must fit on 2 bytes");
@@ -593,6 +597,9 @@ void OGL_Boot(void) {
 //
 
 int OGL_GetMonitorRefreshRate(void) {
+#if defined(CMR_IOS_ANGLE)
+  return OGL_Context_ANGLE_GetRefreshRate();
+#else
   if (!gSDLWindow)
     return 60;
 
@@ -608,6 +615,21 @@ int OGL_GetMonitorRefreshRate(void) {
     return 60;
 
   return (int)roundf(mode->refresh_rate);
+#endif
+}
+
+/******************** OGL APP LIFECYCLE *****************/
+
+void OGL_OnAppWillEnterBackground(void) {
+#if defined(CMR_IOS_ANGLE)
+  OGL_Context_ANGLE_WillEnterBackground();
+#endif
+}
+
+void OGL_OnAppDidEnterForeground(void) {
+#if defined(CMR_IOS_ANGLE)
+  OGL_Context_ANGLE_DidEnterForeground();
+#endif
 }
 
 /******************** OGL SHUTDOWN *****************/
@@ -730,7 +752,11 @@ void OGL_SetupGameView(OGLSetupInputType *setupDefPtr) {
   OGL_CreateLights(&setupDefPtr->lights);
   OGL_CheckError();
 
+#if defined(CMR_IOS_ANGLE)
+  OGL_Context_ANGLE_SetSwapInterval(1);
+#else
   SDL_GL_SetSwapInterval(1);
+#endif
 
   /* PASS BACK INFO */
 
@@ -786,6 +812,11 @@ void OGL_DisposeGameView(void) {
 static void OGL_CreateDrawContext(void) {
   GAME_ASSERT_MESSAGE(gSDLWindow, "Window must be created before the DC!");
 
+#if defined(CMR_IOS_ANGLE)
+  if (!OGL_Context_ANGLE_Create(gSDLWindow, &gCurrentAntialiasingLevel))
+    DoFatalAlert("Failed to initialize ANGLE (Metal) OpenGL ES 3.0 context.");
+  gGamePrefs.antialiasingLevel = gCurrentAntialiasingLevel;
+#else
   gAGLContext = SDL_GL_CreateContext(gSDLWindow);
 
   if (!gAGLContext)
@@ -793,6 +824,7 @@ static void OGL_CreateDrawContext(void) {
 
   bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
   GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
+#endif
 
   if (!OGL_LoadFunctions())
     DoFatalAlert("Failed to load required OpenGL 3.3 / ES 3.0 functions.");
@@ -810,6 +842,12 @@ static void OGL_CreateDrawContext(void) {
 /**************** OGL: DISPOSE DRAW CONTEXT *********************/
 
 static void OGL_DisposeDrawContext(void) {
+#if defined(CMR_IOS_ANGLE)
+  if (OGL_Context_ANGLE_MakeCurrent()) {
+    OGL_DisposeRendererResources();
+  }
+  OGL_Context_ANGLE_Destroy();
+#else
   if (!gAGLContext)
     return;
 
@@ -821,6 +859,7 @@ static void OGL_DisposeDrawContext(void) {
   SDL_GL_DestroyContext(gAGLContext);   // nuke context
 
   gAGLContext = nil;
+#endif
 }
 
 /**************** OGL: INIT DRAW CONTEXT *********************/
@@ -979,9 +1018,19 @@ static void MaybeDumpSmokeFrame(void) {
 void OGL_DrawScene(void (*drawRoutine)(void)) {
   GAME_ASSERT(gGameView); // make sure it's legit
 
+#if defined(CMR_IOS_ANGLE)
+  if (OGL_Context_ANGLE_IsBackgrounded()) {
+    SDL_Delay(16);
+    return;
+  }
+
+  bool didMakeCurrent = OGL_Context_ANGLE_MakeCurrent();
+  GAME_ASSERT_MESSAGE(didMakeCurrent, "Failed to make ANGLE EGL context current");
+#else
   bool didMakeCurrent =
       SDL_GL_MakeCurrent(gSDLWindow, gAGLContext); // make context active
   GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
+#endif
 
   /* UPDATE WINDOW SIZE ONCE PER FRAME */
 
@@ -1083,7 +1132,11 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
 
   /* SWAP THE BUFFS */
 
+#if defined(CMR_IOS_ANGLE)
+  OGL_Context_ANGLE_SwapWindow(); // end render loop
+#else
   SDL_GL_SwapWindow(gSDLWindow); // end render loop
+#endif
 }
 
 /********************** OGL: GET CURRENT VIEWPORT ********************/

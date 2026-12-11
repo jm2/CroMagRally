@@ -66,6 +66,10 @@ this fixed first, "despite being the harder goal".
 - **Interim cap:** Skipped.
 - **Android:** Move manifest to OpenGL ES 3.0 (`glEsVersion 0x00030000`), dropping ES 2.0-only devices.
 
+**Implementation status:**
+- **Phase 1 (`feat/gles3-renderer`, PR #47):** Complete and CI-green across all 13 jobs. Shader-based ES 3.0 / Core GL 3.3+ renderer landed, `extern/gl4es` and all prior mobile rendering workarounds removed, Android bumped to ES 3.0, headless Linux Mesa ES 3.0 smoke test added.
+- **Phase 2 (`feat/ios-angle-promotion` + `jm2/angle-ios`):** ANGLE Metal XCFramework builder (`jm2/angle-ios`), iOS `SDL_WINDOW_METAL` + EGL/Metal context (`Source/3D/OGL_Context_ANGLE.m`), `CADisplayLink` `preferredFrameRateRange` 120 Hz ProMotion pacing, `SDL_EVENT_WILL_ENTER_BACKGROUND` `glFinish()` GPU drain guard, and achieved-FPS netplay reporting (`OGL_SelectAchievedRefreshRate`). Hardware 120 Hz verification on a ProMotion iPhone/iPad via Metal Performance HUD / Xcode Instruments remains to be run on physical device.
+
 ---
 
 ## Background findings

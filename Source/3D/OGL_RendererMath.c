@@ -223,3 +223,55 @@ bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
 
   return false;
 }
+
+static int SnapNearStandardRefreshTier(int hz) {
+  static const int kStandardTiers[] = {30, 40, 48, 60, 72, 75, 80, 90, 120, 144, 165, 240};
+  const int numTiers = (int)(sizeof(kStandardTiers) / sizeof(kStandardTiers[0]));
+  for (int i = 0; i < numTiers; i++) {
+    int diff = hz - kStandardTiers[i];
+    if (diff < 0)
+      diff = -diff;
+    if (diff <= 3)
+      return kStandardTiers[i];
+  }
+  return hz;
+}
+
+static int SnapAchievedTierFloor(int measuredHz) {
+  static const int kStandardTiers[] = {30, 40, 48, 60, 72, 75, 80, 90, 120, 144, 165, 240};
+  const int numTiers = (int)(sizeof(kStandardTiers) / sizeof(kStandardTiers[0]));
+  int chosen = measuredHz;
+  for (int i = numTiers - 1; i >= 0; i--) {
+    if (measuredHz + 5 >= kStandardTiers[i]) {
+      chosen = kStandardTiers[i];
+      break;
+    }
+  }
+  return chosen;
+}
+
+int OGL_SelectAchievedRefreshRate(int displayMaxHz, int displayLinkHz,
+                                  int measuredSwapHz) {
+  int effectiveHz = 60;
+  if (displayLinkHz > 0) {
+    effectiveHz = SnapNearStandardRefreshTier(displayLinkHz);
+  } else if (displayMaxHz > 0) {
+    effectiveHz = SnapNearStandardRefreshTier(displayMaxHz);
+  }
+
+  if (displayMaxHz > 0) {
+    int snappedMax = SnapNearStandardRefreshTier(displayMaxHz);
+    if (effectiveHz > snappedMax)
+      effectiveHz = snappedMax;
+  }
+
+  // Only downgrade below the OS-granted cadence when sustained presentation
+  // falls meaningfully below it (< 85%, e.g. 60 FPS sustained on a 120 Hz panel).
+  if (measuredSwapHz > 0 && measuredSwapHz * 100 < effectiveHz * 85) {
+    int downgraded = SnapAchievedTierFloor(measuredSwapHz);
+    if (downgraded < effectiveHz)
+      effectiveHz = downgraded;
+  }
+
+  return effectiveHz > 0 ? effectiveHz : 60;
+}

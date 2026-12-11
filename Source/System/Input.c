@@ -188,17 +188,20 @@ static bool SDLCALL HandleAppLifecycleEvent(void* userdata, SDL_Event* event) {
       break;
 
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
+      OGL_OnAppWillEnterBackground();
       SavePlayerFile();
       ResetTouchInput();
       SetNetworkPowerMode(false);
       break;
 
     case SDL_EVENT_DID_ENTER_BACKGROUND:
+      OGL_OnAppWillEnterBackground();
       ResetTouchInput();
       SetNetworkPowerMode(false);
       break;
 
     case SDL_EVENT_DID_ENTER_FOREGROUND:
+      OGL_OnAppDidEnterForeground();
       if (gNetGameInProgress)
         SetNetworkPowerMode(true);
       break;
