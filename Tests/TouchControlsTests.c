@@ -196,9 +196,13 @@ static void TestMenuAndRacingContexts(void) {
 
   // Racing WheelStick has stick + Gas/Brake/Reverse/ThrowFwd/ThrowBack/Pause/Camera/RearView
   CHECK(raceLayout.stick.enabled && !raceLayout.stick.floating);
-  CHECK(FindButton(&raceLayout, kTouchControl_Gas) != NULL);
-  CHECK(FindButton(&raceLayout, kTouchControl_Brake) != NULL);
-  CHECK(FindButton(&raceLayout, kTouchControl_Reverse) != NULL);
+  const TouchButtonSpec *gasBtn = FindButton(&raceLayout, kTouchControl_Gas);
+  const TouchButtonSpec *revBtn = FindButton(&raceLayout, kTouchControl_Reverse);
+  const TouchButtonSpec *brkBtn = FindButton(&raceLayout, kTouchControl_Brake);
+  CHECK(gasBtn != NULL && revBtn != NULL && brkBtn != NULL);
+  CHECK(fabsf(revBtn->diameter - gasBtn->diameter) < 0.01f);
+  CHECK(fabsf(revBtn->cy - gasBtn->cy) < 0.01f);
+  CHECK(revBtn->cx < gasBtn->cx && brkBtn->cx < revBtn->cx);
   CHECK(FindButton(&raceLayout, kTouchControl_ThrowForward) != NULL);
   CHECK(FindButton(&raceLayout, kTouchControl_ThrowBackward) != NULL);
   CHECK(FindButton(&raceLayout, kTouchControl_Pause) != NULL);

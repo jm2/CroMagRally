@@ -282,33 +282,35 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
       st->zoneMinY = st->zoneMaxY - 20.0f;
   }
 
-  // Right side: Ergonomic racing action arc
+  // Right side: Ergonomic racing pedals & weapon arc
+  // Reverse sits immediately beside Gas at the same size and vertical level,
+  // with Handbrake/Brake to its left and Throw Ahead/Behind cleanly above.
   if (!autoGas) {
     AddButton(outLayout, kTouchControl_Gas, GAMEPAD_SObjType_Gas,
               safeRight - 50.0f * s, safeBottom - 54.0f * s, 84.0f * s, 1.14f);
-    AddButton(outLayout, kTouchControl_Brake, GAMEPAD_SObjType_Brake,
-              safeRight - 134.0f * s, safeBottom - 44.0f * s, 66.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_Reverse, GAMEPAD_SObjType_Reverse,
-              safeRight - 208.0f * s, safeBottom - 42.0f * s, 58.0f * s, 1.14f);
+              safeRight - 144.0f * s, safeBottom - 54.0f * s, 84.0f * s, 1.14f);
+    AddButton(outLayout, kTouchControl_Brake, GAMEPAD_SObjType_Brake,
+              safeRight - 228.0f * s, safeBottom - 48.0f * s, 66.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_ThrowForward,
-              GAMEPAD_SObjType_ThrowForward, safeRight - 46.0f * s,
+              GAMEPAD_SObjType_ThrowForward, safeRight - 48.0f * s,
               safeBottom - 144.0f * s, 68.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_ThrowBackward,
-              GAMEPAD_SObjType_ThrowBackward, safeRight - 124.0f * s,
-              safeBottom - 124.0f * s, 62.0f * s, 1.14f);
+              GAMEPAD_SObjType_ThrowBackward, safeRight - 138.0f * s,
+              safeBottom - 142.0f * s, 64.0f * s, 1.14f);
   } else {
     // Auto-Gas frees the primary bottom-right slot for Throw Forward, while
-    // keeping Brake and Reverse in consistent muscle-memory positions.
+    // keeping Reverse, Brake, and Throw Backward in consistent muscle-memory spots.
     AddButton(outLayout, kTouchControl_ThrowForward,
               GAMEPAD_SObjType_ThrowForward, safeRight - 50.0f * s,
-              safeBottom - 58.0f * s, 78.0f * s, 1.14f);
-    AddButton(outLayout, kTouchControl_Brake, GAMEPAD_SObjType_Brake,
-              safeRight - 134.0f * s, safeBottom - 46.0f * s, 68.0f * s, 1.14f);
+              safeBottom - 54.0f * s, 80.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_Reverse, GAMEPAD_SObjType_Reverse,
-              safeRight - 208.0f * s, safeBottom - 44.0f * s, 60.0f * s, 1.14f);
+              safeRight - 142.0f * s, safeBottom - 54.0f * s, 80.0f * s, 1.14f);
+    AddButton(outLayout, kTouchControl_Brake, GAMEPAD_SObjType_Brake,
+              safeRight - 226.0f * s, safeBottom - 48.0f * s, 66.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_ThrowBackward,
-              GAMEPAD_SObjType_ThrowBackward, safeRight - 118.0f * s,
-              safeBottom - 126.0f * s, 66.0f * s, 1.14f);
+              GAMEPAD_SObjType_ThrowBackward, safeRight - 138.0f * s,
+              safeBottom - 142.0f * s, 64.0f * s, 1.14f);
   }
 
   // Upper-right compact stone utility chips (Pause in corner, Camera & Rear View
