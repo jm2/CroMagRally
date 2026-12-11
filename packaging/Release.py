@@ -30,8 +30,7 @@ def expected_assets(version, mac_signed, production):
         "ios-unsigned.ipa", "tvos-unsigned.zip", "linux-x86_64.pkg.tar.zst",
     )}
     names.add(f"{prefix}-mac{'' if mac_signed else '-unsigned'}.dmg")
-    for arch in ("arm64", "x64"):
-        names.add(f"{prefix}-android-{arch}{'' if production else '-unsigned'}.apk")
+    names.add(f"{prefix}-android{'' if production else '-unsigned'}.apk")
     for arch in ("x86_64", "aarch64"):
         for extension in ("AppImage", "deb", "rpm", "flatpak"):
             names.add(f"{prefix}-linux-{arch}.{extension}")

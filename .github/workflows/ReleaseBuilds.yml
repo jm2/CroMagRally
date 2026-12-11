@@ -296,15 +296,8 @@ jobs:
 
   build-android:
     needs: release_metadata
-    name: Android APK (${{ matrix.target.arch }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - { abi: arm64-v8a, arch: arm64 }
-          - { abi: x86_64,    arch: x64 }
+    timeout-minutes: 30   # SDL3 is compiled from source for TWO ABIs (x86_64 + arm64-v8a)
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with: {submodules: 'recursive'}   # extern/Pomme + extern/SDL3 are required by CMakeLists
@@ -344,34 +337,35 @@ jobs:
             fi
           done
 
-      - name: Build single-ABI native libs, assets, and release APK
+      - name: Build native libs (arm64-v8a + x86_64), assets, and release APK
         env:
-          ABIS: ${{ matrix.target.abi }}
+          ABIS: arm64-v8a x86_64
           GRADLE_TASK: assembleRelease
         run: ./build_android.sh
 
-      - name: Verify single-ABI APK native libraries
-        env:
-          ANDROID_ABI: ${{ matrix.target.abi }}
+      - name: Verify dual-ABI (arm64-v8a + x86_64) APK native libraries
         run: |
           set -euo pipefail
           unsigned=AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
           test -f "$unsigned"
-          python3 - "$unsigned" "$ANDROID_ABI" << 'PY'
+          python3 - "$unsigned" << 'PY'
           import sys, zipfile
-          apk, abi = sys.argv[1], sys.argv[2]
-          with zipfile.ZipFile(apk) as zf:
+          with zipfile.ZipFile(sys.argv[1]) as zf:
               so_entries = sorted(n for n in zf.namelist() if n.startswith("lib/") and n.endswith(".so"))
-          expected = [f"lib/{abi}/libSDL3.so", f"lib/{abi}/libmain.so"]
+          expected = [
+              "lib/arm64-v8a/libSDL3.so",
+              "lib/arm64-v8a/libmain.so",
+              "lib/x86_64/libSDL3.so",
+              "lib/x86_64/libmain.so",
+          ]
           if so_entries != expected:
-              raise SystemExit(f"Expected single-ABI libs {expected}, got {so_entries}")
-          print(f"Verified single-ABI APK native libs: {so_entries}")
+              raise SystemExit(f"Expected dual-ABI libs {expected}, got {so_entries}")
+          print(f"Verified dual-ABI APK native libs: {so_entries}")
           PY
 
       - name: Sign and verify release APK
         if: ${{ github.event_name == 'push' }}
         env:
-          ANDROID_ARCH: ${{ matrix.target.arch }}
           ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -380,7 +374,7 @@ jobs:
           set -euo pipefail
           unsigned=AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
           aligned="$RUNNER_TEMP/CroMagRally-aligned.apk"
-          output="CroMagRally-${GAME_VERSION}-android-${ANDROID_ARCH}.apk"
+          output="CroMagRally-${GAME_VERSION}-android.apk"
           keystore="$RUNNER_TEMP/CroMagRally-release.jks"
           test -f "$unsigned"
           printf '%s' "$ANDROID_SIGNING_KEY" | base64 --decode > "$keystore"
@@ -397,20 +391,18 @@ jobs:
           "$build_tools/apksigner" verify --verbose --print-certs "$output"
           rm -f "$keystore" "$aligned"
           echo "ANDROID_ARTIFACT=$output" >> "$GITHUB_ENV"
-          echo "ANDROID_ARTIFACT_NAME=CroMagRally-${GAME_VERSION}-android-${ANDROID_ARCH}" >> "$GITHUB_ENV"
+          echo "ANDROID_ARTIFACT_NAME=CroMagRally-${GAME_VERSION}-android" >> "$GITHUB_ENV"
 
       - name: Stage unsigned manual smoke APK
         if: ${{ github.event_name == 'workflow_dispatch' }}
-        env:
-          ANDROID_ARCH: ${{ matrix.target.arch }}
         run: |
           set -euo pipefail
           source=AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
-          output="CroMagRally-${GAME_VERSION}-android-${ANDROID_ARCH}-unsigned.apk"
+          output="CroMagRally-${GAME_VERSION}-android-unsigned.apk"
           test -f "$source"
           cp "$source" "$output"
           echo "ANDROID_ARTIFACT=$output" >> "$GITHUB_ENV"
-          echo "ANDROID_ARTIFACT_NAME=CroMagRally-${GAME_VERSION}-android-${ANDROID_ARCH}-unsigned" >> "$GITHUB_ENV"
+          echo "ANDROID_ARTIFACT_NAME=CroMagRally-${GAME_VERSION}-android-unsigned" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

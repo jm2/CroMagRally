@@ -149,23 +149,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("run: python3 packaging/Release.py publish", publication)
         self.assertNotIn("contents: write", workflow.split("  publish-release:", 1)[0])
 
-    def test_android_release_apks_split_by_abi(self):
-        prod = release.expected_assets("3.1.1", False, True)
-        self.assertIn("CroMagRally-3.1.1-android-arm64.apk", prod)
-        self.assertIn("CroMagRally-3.1.1-android-x64.apk", prod)
-        self.assertNotIn("CroMagRally-3.1.1-android.apk", prod)
-
-        smoke = release.expected_assets("3.1.1", False, False)
-        self.assertIn("CroMagRally-3.1.1-android-arm64-unsigned.apk", smoke)
-        self.assertIn("CroMagRally-3.1.1-android-x64-unsigned.apk", smoke)
+    def test_android_release_apk_verifies_dual_abi(self):
+        self.assertIn("CroMagRally-3.1.1-android.apk", release.expected_assets("3.1.1", False, True))
+        self.assertIn("CroMagRally-3.1.1-android-unsigned.apk", release.expected_assets("3.1.1", False, False))
 
         workflow = (ROOT / ".github/workflows/ReleaseBuilds.yml").read_text()
         android_section = workflow.split("  build-android:\n", 1)[1].split("  build-ios:\n", 1)[0]
-        self.assertIn("abi: arm64-v8a", android_section)
-        self.assertIn("arch: arm64", android_section)
-        self.assertIn("abi: x86_64", android_section)
-        self.assertIn("arch: x64", android_section)
-        self.assertIn("ABIS: ${{ matrix.target.abi }}", android_section)
+        self.assertIn("ABIS: arm64-v8a x86_64", android_section)
+        self.assertIn('"lib/arm64-v8a/libmain.so"', android_section)
+        self.assertIn('"lib/x86_64/libmain.so"', android_section)
 
     def test_signing_disclosure_changes_on_draft_retry(self):
         uploads = {}
