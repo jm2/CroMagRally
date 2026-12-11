@@ -526,32 +526,8 @@ int	numChildren,i;
 
 void MO_DrawGeometry_VertexArray(const MOVertexArrayData *data)
 {
-Boolean		useTexture = false;
-
-			/**********************/
-			/* SETUP VERTEX ARRAY */
-			/**********************/
-
-	glEnableClientState(GL_VERTEX_ARRAY);				// enable vertex arrays
-	glVertexPointer(3, GL_FLOAT, 0, data->points);		// point to point array
-
-	if (OGL_CheckError())
-		DoFatalAlert("MO_DrawGeometry_VertexArray: glVertexPointer!");
-
-			/************************/
-			/* SETUP VERTEX NORMALS */
-			/************************/
-
-	if (data->normals && gMyState_Lighting)				// do we have normals & lighting
-	{
-		glNormalPointer(GL_FLOAT, 0, data->normals);
-		glEnableClientState(GL_NORMAL_ARRAY);			// enable normal arrays
-	}
-	else
-		glDisableClientState(GL_NORMAL_ARRAY);			// disable normal arrays
-
-	if (OGL_CheckError())
-		DoFatalAlert("MO_DrawGeometry_VertexArray: normals!");
+	if (!data || data->numPoints <= 0 || data->numTriangles <= 0)
+		return;
 
 			/****************************/
 			/* SEE IF ACTIVATE MATERIAL */
@@ -560,90 +536,32 @@ Boolean		useTexture = false;
 			// For now, I'm just looking at material #0.
 			//
 
-	if (data->numMaterials < 0)							// if (-), then assume texture has been manually set
-		goto use_current;
-
 	if (data->numMaterials > 0)									// are there any materials?
 	{
 		MO_DrawMaterial(data->materials[0]);					// submit material #0
-
-			/* IF TEXTURED, THEN ALSO ACTIVATE UV ARRAY */
-
-		if (data->materials[0]->objectData.flags & BG3D_MATERIALFLAG_TEXTURED)
-		{
-use_current:
-			if (data->uvs)
-			{
-				if (OGL_CheckError())
-					DoFatalAlert("MO_DrawGeometry_VertexArray: preeeeee uv!");
-
-				glTexCoordPointer(2, GL_FLOAT, 0,data->uvs);
-				glEnableClientState(GL_TEXTURE_COORD_ARRAY);	// enable uv arrays
-				useTexture = true;
-
-				if (OGL_CheckError())
-					DoFatalAlert("MO_DrawGeometry_VertexArray: uv!");
-			}
-		}
 	}
-	else
-		glDisable(GL_TEXTURE_2D);						// no materials, thus no texture, thus turn this off
-
-
-		/* WE DONT HAVE ENOUGH INFO TO DO TEXTURES, SO DISABLE */
-
-	if (!useTexture)
+	else if (data->numMaterials == 0)
 	{
-		glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-		if (OGL_CheckError())
-			DoFatalAlert("MO_DrawGeometry_VertexArray: glDisableClientState(GL_TEXTURE_COORD_ARRAY)!");
+		OGL_SetTexturing(false);								// no materials, thus no texture, thus turn this off
 	}
-
-
-			/***********************/
-			/* SETUP VERTEX COLORS */
-			/***********************/
-
-			/* IF LIGHTING, THEN USE COLOR FLOATS */
-
-	if (gMyState_Lighting)
-	{
-		if (data->colorsFloat)									// do we have colors?
-		{
-			glColorPointer(4, GL_FLOAT, 0, data->colorsFloat);
-			glEnableClientState(GL_COLOR_ARRAY);				// enable color arrays
-		}
-		else
-			glDisableClientState(GL_COLOR_ARRAY);				// disable color arrays
-	}
-
-			/* IF NOT LIGHTING, THEN USE COLOR BYTES */
-
-	else
-	{
-		if (data->colorsByte)									// do we have colors?
-		{
-			glColorPointer(4, GL_UNSIGNED_BYTE, 0, data->colorsByte);
-			glEnableClientState(GL_COLOR_ARRAY);				// enable color arrays
-		}
-		else
-			glDisableClientState(GL_COLOR_ARRAY);				// disable color arrays
-	}
-
-	if (OGL_CheckError())
-		DoFatalAlert("MO_DrawGeometry_VertexArray: color!");
-
+	// If data->numMaterials < 0, assume texture has been manually set (e.g. terrain).
 
 			/***********/
 			/* DRAW IT */
 			/***********/
 
+	OGL_DrawVertexArray(
+		data->points,
+		data->normals,
+		data->uvs,
+		data->colorsFloat,
+		data->colorsByte,
+		data->numPoints,
+		&data->triangles[0].vertexIndices[0],
+		data->numTriangles * 3);
 
-//	glLockArraysEXT(0, data->numPoints);
-	glDrawElements(GL_TRIANGLES,data->numTriangles*3,GL_UNSIGNED_INT,&data->triangles[0]);
 	if (OGL_CheckError())
-		DoFatalAlert("MO_DrawGeometry_VertexArray: glDrawElements");
-//	glUnlockArraysEXT();
+		DoFatalAlert("MO_DrawGeometry_VertexArray: OGL_DrawVertexArray");
 
 	gPolysThisFrame += data->numPoints;					// inc poly counter
 }
@@ -678,10 +596,6 @@ uint32_t				matFlags;
 
 	if (matData->flags & BG3D_MATERIALFLAG_TEXTURED)
 	{
-//		if (matData->setupInfo != setupInfo)						// make sure texture is loaded for this draw context
-//			DoFatalAlert("MO_DrawMaterial: texture is not assigned to this draw context");
-
-
 		if (matData->pixelDstFormat == GL_RGBA)						// if 32bit with alpha, then turn blending on (see below)
 			textureHasAlpha = true;
 
@@ -689,13 +603,11 @@ uint32_t				matFlags;
 
 		if (alreadySet)												// see if even need to bother resetting this
 		{
-			glEnable(GL_TEXTURE_2D);								// just make sure textures are on
+			OGL_SetTexturing(true);									// just make sure textures are on
 		}
 		else
 		{
 			OGL_Texture_SetOpenGLTexture(matData->textureName[0]);	// set this texture active
-
-
 
 			if (gDebugMode)
 			{
@@ -719,18 +631,12 @@ uint32_t				matFlags;
 
 					/* SET TEXTURE WRAPPING MODE */
 
-		if (matFlags & BG3D_MATERIALFLAG_CLAMP_U)
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		else
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-
-		if (matFlags & BG3D_MATERIALFLAG_CLAMP_V)
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-		else
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		GLenum wrapS = (matFlags & BG3D_MATERIALFLAG_CLAMP_U) ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+		GLenum wrapT = (matFlags & BG3D_MATERIALFLAG_CLAMP_V) ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+		OGL_SetTextureWrap(wrapS, wrapT);
 	}
 	else
-		glDisable(GL_TEXTURE_2D);									// not textured, so disable textures
+		OGL_SetTexturing(false);									// not textured, so disable textures
 
 
 
@@ -760,16 +666,16 @@ uint32_t				matFlags;
 
 	OGL_FixColorGamma(&diffColor2);
 
-	glColor4fv(&diffColor2.r);						// set current diffuse color
+	OGL_SetColor4fv(&diffColor2.r);					// set current diffuse color
 
 
 		/* SEE IF NEED TO ENABLE BLENDING */
 
 
 	if (textureHasAlpha || (diffColor2.a != 1.0f) || (matFlags & BG3D_MATERIALFLAG_ALWAYSBLEND))		// if has alpha, then we need blending on
-	    glEnable(GL_BLEND);
+	    OGL_SetBlend(true);
 	else
-	    glDisable(GL_BLEND);
+	    OGL_SetBlend(false);
 
 
 			/* SAVE THIS STUFF */
@@ -788,11 +694,7 @@ const OGLMatrix4x4		*m;
 
 				/* MULTIPLY CURRENT MATRIX BY THIS */
 
-	glMultMatrixf((GLfloat *)m);
-
-	if (OGL_CheckError())
-		DoFatalAlert("MO_DrawMatrix: glMultMatrixf!");
-
+	OGL_Matrix_Mult(m);
 }
 
 /************************ MO: DRAW PICTURE **************************/
@@ -814,12 +716,13 @@ const MOPictureData	*picData = &picObj->objectData;
 
 	MO_DrawMaterial(picData->material);							// submit material
 
-	glBegin(GL_QUADS);
-	glTexCoord2f(0, 1);	glVertex3f(-1, -1, z);
-	glTexCoord2f(1, 1);	glVertex3f( 1, -1, z);
-	glTexCoord2f(1, 0);	glVertex3f( 1,  1, z);
-	glTexCoord2f(0, 0);	glVertex3f(-1,  1, z);
-	glEnd();
+	const OGLImmediateVertex quad[4] = {
+		{ -1.0f, -1.0f, z, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+		{  1.0f, -1.0f, z, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+		{  1.0f,  1.0f, z, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+		{ -1.0f,  1.0f, z, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+	};
+	OGL_DrawQuads(quad, 1, false);
 
 	gPolysThisFrame += 2;										// 2 more triangles
 
@@ -1059,7 +962,7 @@ MOMaterialData		*data = &obj->objectData;
 
 	if (data->numMipmaps > 0)
 	{
-		glDeleteTextures(data->numMipmaps, &data->textureName[0]);
+		OGL_DeleteTextures(data->numMipmaps, &data->textureName[0]);
 
 		gNumTexturesAllocated -= data->numMipmaps;
 	}

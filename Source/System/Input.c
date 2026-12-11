@@ -1491,15 +1491,14 @@ void DrawVirtualGamepad(void) {
   // Set 2D projection for overlay
   OGL_PushState();
   OGL_SetProjection(kProjectionType2DOrthoCentered);
-  glDisable(GL_DEPTH_TEST);
-  glDepthMask(GL_FALSE);
-  glDisable(GL_CULL_FACE);
-  glDisable(GL_LIGHTING);
+  OGL_SetDepthTest(false);
+  OGL_SetDepthMask(false);
+  OGL_SetCullFace(false);
+  OGL_DisableLighting();
   glDisable(GL_DITHER);
-  glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  glDisable(GL_ALPHA_TEST);
-  glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+  OGL_SetBlend(true);
+  OGL_SetBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  OGL_SetAlphaTest(false);
 
   gGlobalTransparency = 0.5f;
 
@@ -1567,143 +1566,82 @@ void DrawVirtualGamepad(void) {
 #if TOUCH_DEBUG_LINES
     // DEBUG: Draw Input Catchment Areas
     // ---------------------------------
-    // Joystick Input Center (Screen Space)
     float inputSx = (-0.5f + STICK_INPUT_CENTER_X) * lw;
     float inputSy = (-0.5f + STICK_INPUT_CENTER_Y) * lh;
-    
-    // Joystick Claim Radius (Yellow) - Now Aspect Corrected (Circular on Screen)
-    glColor4f(1, 1, 0, 1);
-    glDisable(GL_TEXTURE_2D);
-    glBegin(GL_LINE_LOOP);
     const int segments = 32;
-    for (int i = 0; i < segments; i++) {
-        float angle = 2.0f * 3.14159f * i / segments;
-        // STICK_CLAIM_RADIUS is normalized to Height (Y).
-        // To draw circle in pixels: r_px = radius * lh.
-        float r_px = STICK_CLAIM_RADIUS * lh;
-        glVertex2f(inputSx + r_px * SDL_cosf(angle), 
-                   inputSy + r_px * SDL_sinf(angle));
-    }
-    glEnd();
-    glEnable(GL_TEXTURE_2D);
+    OGLImmediateVertex circleVerts[32];
 
-    // Joystick Output Range (Red) - STICK_RADIUS_Y * lh
-    glColor4f(1, 0, 0, 1);
-    glDisable(GL_TEXTURE_2D);
-    glBegin(GL_LINE_LOOP);
+    // Joystick Claim Radius (Yellow)
+    OGL_SetTexturing(false);
+    OGL_SetColor(1, 1, 0, 1);
+    float r_px = STICK_CLAIM_RADIUS * lh;
+    for (int i = 0; i < segments; i++) {
+      float angle = 2.0f * 3.14159f * i / segments;
+      circleVerts[i] = (OGLImmediateVertex){
+          inputSx + r_px * SDL_cosf(angle), inputSy + r_px * SDL_sinf(angle), 0,
+          0, 0, 1, 1, 0, 1};
+    }
+    OGL_DrawLines(circleVerts, segments, GL_LINE_LOOP, false);
+
+    // Joystick Output Range (Red)
+    OGL_SetColor(1, 0, 0, 1);
     float outputR_px = STICK_RADIUS_Y * lh;
     for (int i = 0; i < segments; i++) {
-        float angle = 2.0f * 3.14159f * i / segments;
-        glVertex2f(inputSx + outputR_px * SDL_cosf(angle), 
-                   inputSy + outputR_px * SDL_sinf(angle));
+      float angle = 2.0f * 3.14159f * i / segments;
+      circleVerts[i] = (OGLImmediateVertex){
+          inputSx + outputR_px * SDL_cosf(angle),
+          inputSy + outputR_px * SDL_sinf(angle), 0, 0, 0, 1, 0, 0, 1};
     }
-    glEnd();
-    glEnable(GL_TEXTURE_2D);
+    OGL_DrawLines(circleVerts, segments, GL_LINE_LOOP, false);
 
     // Button Areas (Green) - Outer Ring
-    glColor4f(0, 1, 0, 1);
+    OGL_SetColor(0, 1, 0, 1);
     float btnTouchX = (-0.5f + BUTTON_CENTER_X + BUTTON_INPUT_OFFSET_X) * lw;
     float btnTouchY = (-0.5f + BUTTON_CENTER_Y + BUTTON_INPUT_OFFSET_Y) * lh;
-    
-    glDisable(GL_TEXTURE_2D);
-    glBegin(GL_LINE_LOOP);
-    float btnR_px = BUTTON_TOUCH_RADIUS * lh; // Assuming normalized to height now for circle
+    float btnR_px = BUTTON_TOUCH_RADIUS * lh;
     for (int i = 0; i < segments; i++) {
-        float angle = 2.0f * 3.14159f * i / segments;
-        glVertex2f(btnTouchX + btnR_px * SDL_cosf(angle), 
-                   btnTouchY + btnR_px * SDL_sinf(angle));
+      float angle = 2.0f * 3.14159f * i / segments;
+      circleVerts[i] = (OGLImmediateVertex){
+          btnTouchX + btnR_px * SDL_cosf(angle),
+          btnTouchY + btnR_px * SDL_sinf(angle), 0, 0, 0, 0, 1, 0, 1};
     }
-    glEnd();
-    
+    OGL_DrawLines(circleVerts, segments, GL_LINE_LOOP, false);
+
     // Button Deadzones (Red Lines)
-    glColor4f(1, 0, 0, 1);
-    glBegin(GL_LINES);
-    
-    float splitX = BUTTON_DEADZONE_X * lw;
-    float splitY = BUTTON_DEADZONE_Y * lh; 
-    
-    // Draw Center Deadzone Box (Collapsed to center if 0)
-    // Removed per user request - just X lines now.
+    OGL_SetColor(1, 0, 0, 1);
+    float diagLen_px = btnR_px;
+    const OGLImmediateVertex diagLines[8] = {
+        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
+        {btnTouchX + diagLen_px, btnTouchY + diagLen_px, 0, 0, 0, 1, 0, 0, 1},
+        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
+        {btnTouchX + diagLen_px, btnTouchY - diagLen_px, 0, 0, 0, 1, 0, 0, 1},
+        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
+        {btnTouchX - diagLen_px, btnTouchY + diagLen_px, 0, 0, 0, 1, 0, 0, 1},
+        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
+        {btnTouchX - diagLen_px, btnTouchY - diagLen_px, 0, 0, 0, 1, 0, 0, 1},
+    };
+    OGL_DrawLines(diagLines, 8, GL_LINES, false);
 
-    // Draw Diagonal Separators (X-shape) extending to radius
-    // These visualize the 'vertical vs horizontal' decision boundary (abs(dy) > abs(dx))
-    // We draw them from the deadzone corners out to the circle edge roughly.
-    // 0.707 is cos/sin 45 deg.
-    float diagX = btnR_px * 0.707f;
-    float diagY = btnR_px * 0.707f; // Use circle aspect? btnR_px is already scaled by lh.
-
-    // If we assume a square aspect logic for the diagonal check (rawDx vs dy):
-    // rawDx = x - center; dy = y - center. x,y are normalized?
-    // Wait, rawDx is diff in normalized X units. dy is diff in normalized Y units.
-    // If aspect ratio is involved (e.g. 16:9), then dx units != dy units spatially!
-    // But the input logic compares raw normalized values: `abs(dy) > abs(rawDx)`.
-    // So visually, the slope is 1.0 in *normalized space*.
-    // In screen pixels: Px = Nx * lw. Py = Ny * lh.
-    // So slope in pixels = (dy*lh) / (dx*lw) = (1*lh) / (1*lw) = lh/lw = 1/aspect.
-    // So the line is NOT 45 degrees on screen. It points slightly flatter on wide screen.
-    // Let's draw that exactly.
-    
-    float cornerX = btnR_px * (lh/lw); // Just project out far enough? 
-    // Actually just use any point on the line y = x (normalized).
-    // Point A: (0,0) -> (btnTouchX, btnTouchY).
-    // Point B: (1,1) -> (btnTouchX + lw, btnTouchY + lh).
-    // But we want to clip to radius or just draw 'long enough'.
-    
-    float dEnd = btnR_px; 
-    // Draw true 45-degree diagonals (Squared X)
-    // In pixel space -> dx = dy.
-    // Normalized Y * lh = Pixel Y.
-    // Normalized X * lw = Pixel X.
-    // We want Pixel X = Pixel Y.
-    // So Normalized X * lw = Normalized Y * lh => NormX = NormY * (lh/lw) = NormY / aspect.
-    // Or simpler: just add the same pixel amount to CenterX_px and CenterY_px.
-    
-    float diagLen_px = btnR_px; // Length in pixels
-    
-    // Line 1: (+, +)
-    glVertex2f(btnTouchX, btnTouchY);
-    glVertex2f(btnTouchX + diagLen_px, btnTouchY + diagLen_px);
-    
-    // Line 2: (+, -)
-    glVertex2f(btnTouchX, btnTouchY);
-    glVertex2f(btnTouchX + diagLen_px, btnTouchY - diagLen_px);
-    
-    // Line 3: (-, +)
-    glVertex2f(btnTouchX, btnTouchY);
-    glVertex2f(btnTouchX - diagLen_px, btnTouchY + diagLen_px);
-    
-    // Line 4: (-, -)
-    glVertex2f(btnTouchX, btnTouchY);
-    glVertex2f(btnTouchX - diagLen_px, btnTouchY - diagLen_px);
-
-    glEnd();
-
-    glEnable(GL_TEXTURE_2D);
-    
     // Start Button Area (Blue) - Rectangular
-    glColor4f(0, 0, 1, 1);
-    
-    glDisable(GL_TEXTURE_2D);
-    glBegin(GL_LINE_LOOP);
+    OGL_SetColor(0, 0, 1, 1);
     float startHalfW_px = (START_BUTTON_WIDTH / 2.0f) * lw;
     float startHalfH_px = (START_BUTTON_HEIGHT / 2.0f) * lh;
-    // START_BUTTON_CENTER X/Y are 0..1 normalized.
-    // Convert center to pixels (centered at 0,0 for OpenGL if (-0.5..0.5) space used elsewhere?)
-    // The other drawing code uses inputSx = (-0.5f + CENTER) * lw.
-    float startCx_px = (-0.5f + START_BUTTON_CENTER_X + START_BUTTON_INPUT_OFFSET_X) * lw;
-    float startCy_px = (-0.5f + START_BUTTON_CENTER_Y + START_BUTTON_INPUT_OFFSET_Y) * lh;
-    
-    glVertex2f(startCx_px - startHalfW_px, startCy_px - startHalfH_px);
-    glVertex2f(startCx_px + startHalfW_px, startCy_px - startHalfH_px);
-    glVertex2f(startCx_px + startHalfW_px, startCy_px + startHalfH_px);
-    glVertex2f(startCx_px - startHalfW_px, startCy_px + startHalfH_px);
-    glEnd();
-    glEnable(GL_TEXTURE_2D);
-    
-    glColor4f(1, 1, 1, 1); // Reset
+    float startCx_px =
+        (-0.5f + START_BUTTON_CENTER_X + START_BUTTON_INPUT_OFFSET_X) * lw;
+    float startCy_px =
+        (-0.5f + START_BUTTON_CENTER_Y + START_BUTTON_INPUT_OFFSET_Y) * lh;
+    const OGLImmediateVertex startRect[4] = {
+        {startCx_px - startHalfW_px, startCy_px - startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
+        {startCx_px + startHalfW_px, startCy_px - startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
+        {startCx_px + startHalfW_px, startCy_px + startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
+        {startCx_px - startHalfW_px, startCy_px + startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
+    };
+    OGL_DrawLines(startRect, 4, GL_LINE_LOOP, false);
+    OGL_SetTexturing(true);
+    OGL_SetColor(1, 1, 1, 1);
 #endif
 
-  glDisable(GL_BLEND);
-  glDepthMask(GL_TRUE);
+  OGL_SetBlend(false);
+  OGL_SetDepthMask(true);
   OGL_PopState();
 }

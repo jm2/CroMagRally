@@ -5,11 +5,7 @@
 #pragma once
 
 #include "main.h"
-#if defined(__IOS__) || defined(__ANDROID__) || defined(__TVOS__)
-#include <GL/gl.h>
-#else
-#include <SDL3/SDL_opengl.h>
-#endif
+#include "ogl_gl.h"
 
 #define MAX_SPLITSCREENS MAX_LOCAL_PLAYERS
 #define MAX_VIEWPORTS (1 + MAX_SPLITSCREENS)
@@ -289,6 +285,18 @@ enum {
   kLoadTextureFlags_NearestNeighbor = 1 << 2,
 };
 
+typedef enum {
+  kOGLAlphaTest_Disabled = 0,
+  kOGLAlphaTest_NotEqualZero = 1,
+  kOGLAlphaTest_EqualOne = 2,
+} OGLAlphaTestMode;
+
+typedef struct {
+  float x, y, z;
+  float u, v;
+  float r, g, b, a;
+} OGLImmediateVertex;
+
 //=====================================================================
 
 void OGL_Boot(void);
@@ -305,6 +313,8 @@ void OGL_UpdateCameraFromToUp(OGLPoint3D *from, OGLPoint3D *to, OGLVector3D *up,
                               int camNum);
 void OGL_UpdateCameraFromTo(OGLPoint3D *from, OGLPoint3D *to, int camNum);
 void OGL_Texture_SetOpenGLTexture(GLuint textureName);
+void OGL_SetTextureWrap(GLenum wrapS, GLenum wrapT);
+void OGL_DeleteTextures(GLsizei count, const GLuint *textures);
 GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
                            GLint srcFormat, GLint destFormat, GLint dataType);
 GLuint OGL_TextureMap_LoadImageFile(const char *path, int *width, int *height);
@@ -317,6 +327,35 @@ void OGL_PopState(void);
 
 void OGL_EnableLighting(void);
 void OGL_DisableLighting(void);
+
+void OGL_SetColor(float r, float g, float b, float a);
+void OGL_SetColor4fv(const float color[4]);
+void OGL_SetCullFace(Boolean enabled);
+void OGL_SetDepthTest(Boolean enabled);
+void OGL_SetDepthMask(Boolean enabled);
+void OGL_SetNormalize(Boolean enabled);
+void OGL_SetTexturing(Boolean enabled);
+void OGL_SetBlend(Boolean enabled);
+void OGL_SetBlendFunc(GLenum src, GLenum dst);
+void OGL_SetAlphaTest(Boolean enabled);
+void OGL_SetAlphaTestMode(OGLAlphaTestMode mode);
+
+void OGL_Matrix_LoadIdentity(void);
+void OGL_Matrix_Load(const OGLMatrix4x4 *m);
+void OGL_Matrix_Mult(const OGLMatrix4x4 *m);
+void OGL_Matrix_Translate(float x, float y, float z);
+void OGL_Matrix_Scale(float x, float y, float z);
+void OGL_Matrix_RotateZ(float degrees);
+
+void OGL_DrawVertexArray(const OGLPoint3D *points, const OGLVector3D *normals,
+                         const OGLTextureCoord *uvs,
+                         const OGLColorRGBA *colorsFloat,
+                         const OGLColorRGBA_Byte *colorsByte, int numPoints,
+                         const GLuint *indices, int numIndices);
+void OGL_DrawQuads(const OGLImmediateVertex *verts, int numQuads,
+                   Boolean useVertexColor);
+void OGL_DrawLines(const OGLImmediateVertex *verts, int numVerts, GLenum mode,
+                   Boolean useVertexColor);
 
 void OGL_SetProjection(int projectionType);
 

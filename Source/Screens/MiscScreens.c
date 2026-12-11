@@ -1054,13 +1054,15 @@ void DoHelpScreen(void)
 	MakeSpriteObject(&qrCodeDef);
 
 
+	const char* glVersion = (const char*)glGetString(GL_VERSION);
+	const char* glRenderer = (const char*)glGetString(GL_RENDERER);
 	char systemInfo[512];
 	SDL_snprintf(systemInfo, sizeof(systemInfo), "CRO-MAG RALLY V%s / SDL %s [%s]\nOPENGL %s [%s]",
 				 GAME_VERSION,
 				 SDL_GetRevision(),
 				 SDL_GetCurrentVideoDriver(),
-				 (const char*)glGetString(GL_VERSION),
-				 (const char*)glGetString(GL_RENDERER));
+				 glVersion ? glVersion : "UNKNOWN",
+				 glRenderer ? glRenderer : "UNKNOWN");
 	textDef.coord.y = 200;
 	textDef.scale = .15f;
 	ObjNode* techInfo = TextMesh_New(systemInfo, kTextMeshAllCaps, &textDef);

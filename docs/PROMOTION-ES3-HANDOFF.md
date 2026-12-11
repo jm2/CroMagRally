@@ -59,17 +59,12 @@ this fixed first, "despite being the harder goal".
   - Worth revisiting later. An ES 3.0 port is a step towards it: shaders, buffers and
     explicit state are the shared groundwork.
 
-**Still open (ask the owner):**
-- **Order:** ANGLE with gl4es first (a quick proof of 120 Hz), or the ES 3.0 port first.
-  gl4es on ANGLE is untested, and ANGLE validates strictly.
-- **ANGLE libraries:** how the iOS build gets them. Options: built in CI and cached, built
-  once and committed, or a local script only.
-- **ANGLE on other platforms:** whether to use ANGLE on tvOS (support unverified), macOS
-  or Windows as well.
-- **Interim cap:** whether to cap the reported netplay rate at 60 on iOS until ProMotion
-  works.
-- **Android:** whether dropping ES 2.0-only devices is acceptable. The manifest would
-  move from `glEsVersion 0x00020000` to `0x00030000`.
+**Decisions locked in (2026-12-10):**
+- **Order:** ES 3.0 renderer port first on a dedicated feature branch (`feat/gles3-renderer`), removing gl4es before wiring up ANGLE.
+- **ANGLE libraries:** Self-built, SHA-256 verified prebuilt `.xcframework` archive from a dedicated companion builder repo (`jm2/angle-ios`), downloaded by `build_ios.sh` with a local `ANGLE_IOS_DIR` override.
+- **ANGLE on other platforms:** ANGLE on iOS only (tvOS uses native Apple OpenGL ES 3.0; desktop uses native Core GL 3.3 / 4.1).
+- **Interim cap:** Skipped.
+- **Android:** Move manifest to OpenGL ES 3.0 (`glEsVersion 0x00030000`), dropping ES 2.0-only devices.
 
 ---
 

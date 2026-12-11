@@ -112,6 +112,13 @@ jobs:
         if: matrix.platform.name == 'Linux/GCC'
         run: python3 Tests/MalformedAssetTests.py build-sanitize/CroMagRally
 
+      - name: Configure and smoke OpenGL ES 3.0 path (Mesa llvmpipe)
+        if: matrix.platform.name == 'Linux/Clang'
+        run: |
+          CC=clang CXX=clang++ cmake -S . -B build-gles3 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SDL_FROM_SOURCE=ON -DCMR_USE_GLES3=ON
+          cmake --build build-gles3 --target CroMagRally --parallel 2
+          python3 Tests/StartupSmokeTests.py build-gles3/CroMagRally
+
   # Debian provides a packaged SDL3, allowing dpkg-shlibdeps to resolve the
   # external runtime and tests to inspect both supported DEB layouts, then
   # install each one and race a few headless frames through its launcher.
@@ -191,7 +198,7 @@ jobs:
           - { abi: x86_64, variant: Release }
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with: {submodules: 'recursive'}   # extern/Pomme + extern/SDL3 + extern/gl4es
+        with: {submodules: 'recursive'}   # extern/Pomme + extern/SDL3
 
       - uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4
         with:

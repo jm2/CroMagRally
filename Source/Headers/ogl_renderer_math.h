@@ -1,0 +1,47 @@
+//
+// ogl_renderer_math.h
+// Pure CPU math and texture conversion helpers for the OpenGL ES 3.0 / Core GL
+// renderer (kept GL-context-free so unit tests can exercise them directly).
+//
+
+#pragma once
+
+#include "ogl_support.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Build a column-major orthographic projection matrix matching glOrtho().
+void OGL_BuildOrthoMatrix(OGLMatrix4x4 *out, float left, float right,
+                          float bottom, float top, float nearVal, float farVal);
+
+// Compute column-major 3x3 normal matrix = inverse(transpose(upper3x3(mv))).
+// Falls back to upper3x3(mv) if singular.
+void OGL_ComputeNormalMatrix(const OGLMatrix4x4 *mv, float out3x3[9]);
+
+// Multiply C = C * M in standard OpenGL column-vector convention (matches glMultMatrixf).
+void OGL_Matrix_PostMultiply(OGLMatrix4x4 *current, const OGLMatrix4x4 *m);
+
+// Transform a directional vector (w=0) by upper 3x3 of mv and normalize if non-zero.
+void OGL_TransformDirectionEye(const OGLMatrix4x4 *mv, const OGLVector3D *dir,
+                               float out3[3]);
+
+// Build the gamma lookup tables (gamma = 1.5).
+void OGL_InitGammaTables(uint8_t ramp8[256], uint16_t ramp5[32],
+                         float rampF[256], double gamma);
+
+// Convert any supported game texture upload format into tightly packed RGBA8
+// suitable for both OpenGL ES 3.0 and Desktop Core GL 3.3+ (GL_RGBA8 / GL_RGBA /
+// GL_UNSIGNED_BYTE), applying the legacy 1.5 software gamma ramp unless
+// noGammaFix is true. Returns true on success.
+bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
+                               GLint srcFormat, GLint destFormat,
+                               GLint dataType, bool noGammaFix,
+                               const uint8_t gammaRamp8[256],
+                               const uint16_t gammaRamp5[32],
+                               uint8_t *dstRGBA8);
+
+#ifdef __cplusplus
+}
+#endif

@@ -97,5 +97,5 @@ The modern iOS asset catalog only requires the 1024×1024 icon; Xcode generates 
 - Some simulators run x86_64 via Rosetta
 
 ### OpenGL ES errors
-- The game uses gl4es to translate OpenGL 1.x to OpenGL ES 2.0
-- If you see rendering issues, check gl4es compatibility
+- The game uses a native shader-based OpenGL ES 3.0 renderer (no gl4es translation layer)
+- Check Xcode console output for any shader compilation or OpenGL error diagnostics

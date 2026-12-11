@@ -188,7 +188,7 @@ void DisposeTerrain(void) {
   /* FREE ALL TEXTURE NAMES */
 
   for (i = 0; i < gNumUniqueSuperTiles; i++) {
-    glDeleteTextures(1, &gSuperTileTextureNames[i]);
+    OGL_DeleteTextures(1, &gSuperTileTextureNames[i]);
     gNumTexturesAllocated--;
   }
 
@@ -742,8 +742,8 @@ void DrawTerrain(void) {
   OGL_PushState();
 
   OGL_DisableLighting();   // Turn OFF lights since we've prelit terrain
-  glDisable(GL_NORMALIZE); // turn off vector normalization since scale == 1
-  glDisable(GL_BLEND);     // no blending for terrain - its always opaque
+  OGL_SetNormalize(false); // turn off vector normalization since scale == 1
+  OGL_SetBlend(false);     // no blending for terrain - its always opaque
 
   gNumSuperTilesDrawn = 0;
 
@@ -813,111 +813,11 @@ void DrawTerrain(void) {
 
         textureName = gSuperTileTextureNames[unique];
         OGL_Texture_SetOpenGLTexture(textureName);
-
-        glTexParameteri(
-            GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
-            GL_CLAMP_TO_EDGE); // set clamp mode after each texture set since
-                               // OGL just likes it that way
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        OGL_SetTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 
         /* SUBMIT THE GEOMETRY */
 
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-        // gl4es workaround: Camera Relative Rendering
-        // Textures Enabled, Lighting/Culling Disabled for safety visibility
-        {
-          MOVertexArrayData *data = gSuperTileMemoryList[i].meshData;
-
-          // 1. Get Camera Position
-          OGLPoint3D camPos =
-              gGameView->cameraPlacement[gCurrentSplitScreenPane]
-                  .cameraLocation;
-
-          // 2. Tile Origin
-          float originX = data->points[0].x;
-          float originY = data->points[0].y;
-          float originZ = data->points[0].z;
-
-          // 3. Relative Pos
-          float relX = originX - camPos.x;
-          float relY = originY - camPos.y;
-          float relZ = originZ - camPos.z;
-
-          // 4. Matrix Setup
-          extern OGLMatrix4x4 gLocalToViewMatrix;
-          GLfloat viewRot[16];
-          for (int k = 0; k < 16; k++)
-            viewRot[k] = gLocalToViewMatrix.value[k];
-          viewRot[12] = 0.0f;
-          viewRot[13] = 0.0f;
-          viewRot[14] = 0.0f;
-
-          glPushMatrix();
-          glLoadMatrixf(viewRot);
-          glTranslatef(relX, relY, relZ);
-
-          // 5. STATE: Unlit White Textured (DIAGNOSTIC MODE)
-
-          // Texture Setup
-          glMatrixMode(GL_TEXTURE);
-          glLoadIdentity();
-          glMatrixMode(GL_MODELVIEW);
-          glBindTexture(GL_TEXTURE_2D, textureName);
-          glEnable(GL_TEXTURE_2D);
-          glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-
-          // FORCE VISIBILITY: Disable everything that hides pixels
-          glDisable(GL_CULL_FACE);
-          glDisable(GL_LIGHTING);
-          glDisable(GL_ALPHA_TEST);
-          glDisable(GL_BLEND);
-
-          // Force White (Textured) - Ignoring vertex colors for now as they
-          // might be dark
-          glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-
-          // 6. Draw
-          glBegin(GL_TRIANGLES);
-          for (int t = 0; t < data->numTriangles; t++) {
-            GLuint i0 = data->triangles[t].vertexIndices[0];
-            GLuint i1 = data->triangles[t].vertexIndices[1];
-            GLuint i2 = data->triangles[t].vertexIndices[2];
-
-            // Vertex 0
-            if (data->uvs)
-              glTexCoord2f(data->uvs[i0].u, data->uvs[i0].v);
-            // if (data->normals) glNormal3f(data->normals[i0].x,
-            // data->normals[i0].y, data->normals[i0].z);
-            glVertex3f(data->points[i0].x - originX,
-                       data->points[i0].y - originY,
-                       data->points[i0].z - originZ);
-
-            // Vertex 1
-            if (data->uvs)
-              glTexCoord2f(data->uvs[i1].u, data->uvs[i1].v);
-            glVertex3f(data->points[i1].x - originX,
-                       data->points[i1].y - originY,
-                       data->points[i1].z - originZ);
-
-            // Vertex 2
-            if (data->uvs)
-              glTexCoord2f(data->uvs[i2].u, data->uvs[i2].v);
-            glVertex3f(data->points[i2].x - originX,
-                       data->points[i2].y - originY,
-                       data->points[i2].z - originZ);
-          }
-          glEnd();
-
-          // Restore States to prevent regression on other objects
-          glEnable(GL_CULL_FACE);
-          glEnable(GL_LIGHTING);
-          glEnable(GL_ALPHA_TEST);
-
-          glPopMatrix();
-        }
-#else
         MO_DrawGeometry_VertexArray(gSuperTileMemoryList[i].meshData);
-#endif
         gNumSuperTilesDrawn++;
       }
     }

@@ -694,12 +694,13 @@ static void DrawScrollingBackgroundPattern(ObjNode* theNode)
 
 	OGL_PushState();
 	MO_DrawMaterial(patternMaterial);
-	glBegin(GL_QUADS);
-	glTexCoord2f(sx + dx, sy + dy); glVertex3f( 1.0f,  1.0f, 0.0f);
-	glTexCoord2f(     dx, sy + dy); glVertex3f(-1.0f,  1.0f, 0.0f);
-	glTexCoord2f(     dx,      dy); glVertex3f(-1.0f, -1.0f, 0.0f);
-	glTexCoord2f(sx + dx,      dy); glVertex3f( 1.0f, -1.0f, 0.0f);
-	glEnd();
+	const OGLImmediateVertex quad[4] = {
+		{  1.0f,  1.0f, 0.0f, sx + dx, sy + dy, 1, 1, 1, 1 },
+		{ -1.0f,  1.0f, 0.0f,      dx, sy + dy, 1, 1, 1, 1 },
+		{ -1.0f, -1.0f, 0.0f,      dx,      dy, 1, 1, 1, 1 },
+		{  1.0f, -1.0f, 0.0f, sx + dx,      dy, 1, 1, 1, 1 },
+	};
+	OGL_DrawQuads(quad, 1, false);
 	OGL_PopState();
 }
 

@@ -924,8 +924,8 @@ static void DrawPlaceDigits(ObjNode* node, int place)
 		return;
 
 	OGL_PushState();
-	glMultMatrixf(node->BaseTransformMatrix.value);
-	glScalef(PLACE_DIGIT_SCALE, PLACE_DIGIT_SCALE, 1);
+	OGL_Matrix_Mult(&node->BaseTransformMatrix);
+	OGL_Matrix_Scale(PLACE_DIGIT_SCALE, PLACE_DIGIT_SCALE, 1);
 	Atlas_ImmediateDraw(SPRITE_GROUP_PLACEDIGITS, number.digits, kTextMeshAlignRight | kTextMeshAlignMiddle | kTextMeshKeepCurrentProjection);
 	OGL_PopState();
 }

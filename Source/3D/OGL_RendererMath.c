@@ -1,0 +1,225 @@
+//
+// OGL_RendererMath.c
+// Pure CPU math and texture upload conversion for the ES 3.0 / Core GL renderer.
+//
+
+#include "game.h"
+#include "ogl_renderer_math.h"
+#include <math.h>
+#include <string.h>
+
+void OGL_BuildOrthoMatrix(OGLMatrix4x4 *out, float left, float right,
+                          float bottom, float top, float nearVal,
+                          float farVal) {
+  float rl = right - left;
+  float tb = top - bottom;
+  float fn = farVal - nearVal;
+
+  memset(out->value, 0, sizeof(out->value));
+  out->value[M00] = 2.0f / rl;
+  out->value[M11] = 2.0f / tb;
+  out->value[M22] = -2.0f / fn;
+  out->value[M03] = -(right + left) / rl;
+  out->value[M13] = -(top + bottom) / tb;
+  out->value[M23] = -(farVal + nearVal) / fn;
+  out->value[M33] = 1.0f;
+}
+
+void OGL_ComputeNormalMatrix(const OGLMatrix4x4 *mv, float out3x3[9]) {
+  const float *m = mv->value;
+  float a00 = m[M00], a01 = m[M01], a02 = m[M02];
+  float a10 = m[M10], a11 = m[M11], a12 = m[M12];
+  float a20 = m[M20], a21 = m[M21], a22 = m[M22];
+
+  // Cofactor matrix C satisfies C / det(A) = inverse(transpose(A)).
+  float c00 = a11 * a22 - a12 * a21;
+  float c01 = a12 * a20 - a10 * a22;
+  float c02 = a10 * a21 - a11 * a20;
+
+  float c10 = a21 * a02 - a22 * a01;
+  float c11 = a22 * a00 - a20 * a02;
+  float c12 = a20 * a01 - a21 * a00;
+
+  float c20 = a01 * a12 - a02 * a11;
+  float c21 = a02 * a10 - a00 * a12;
+  float c22 = a00 * a11 - a01 * a10;
+
+  float det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (fabsf(det) < 1e-12f) {
+    // Singular fallback: upper 3x3 column-major.
+    out3x3[0] = a00;
+    out3x3[1] = a10;
+    out3x3[2] = a20;
+    out3x3[3] = a01;
+    out3x3[4] = a11;
+    out3x3[5] = a21;
+    out3x3[6] = a02;
+    out3x3[7] = a12;
+    out3x3[8] = a22;
+    return;
+  }
+
+  float invDet = 1.0f / det;
+  // Store column-major for glUniformMatrix3fv(..., GL_FALSE, ...).
+  out3x3[0] = c00 * invDet;
+  out3x3[1] = c10 * invDet;
+  out3x3[2] = c20 * invDet;
+  out3x3[3] = c01 * invDet;
+  out3x3[4] = c11 * invDet;
+  out3x3[5] = c21 * invDet;
+  out3x3[6] = c02 * invDet;
+  out3x3[7] = c12 * invDet;
+  out3x3[8] = c22 * invDet;
+}
+
+void OGL_Matrix_PostMultiply(OGLMatrix4x4 *current, const OGLMatrix4x4 *m) {
+  // OGLMatrix4x4_Multiply(mA, mB, result) computes result = mB * mA in
+  // column-vector notation. OpenGL glMultMatrixf(M) computes current = current * M.
+  OGLMatrix4x4_Multiply(m, current, current);
+}
+
+void OGL_TransformDirectionEye(const OGLMatrix4x4 *mv, const OGLVector3D *dir,
+                               float out3[3]) {
+  const float *m = mv->value;
+  float ex = m[M00] * dir->x + m[M01] * dir->y + m[M02] * dir->z;
+  float ey = m[M10] * dir->x + m[M11] * dir->y + m[M12] * dir->z;
+  float ez = m[M20] * dir->x + m[M21] * dir->y + m[M22] * dir->z;
+
+  float lenSq = ex * ex + ey * ey + ez * ez;
+  if (lenSq > 0.0f) {
+    float invLen = 1.0f / sqrtf(lenSq);
+    ex *= invLen;
+    ey *= invLen;
+    ez *= invLen;
+  }
+  out3[0] = ex;
+  out3[1] = ey;
+  out3[2] = ez;
+}
+
+void OGL_InitGammaTables(uint8_t ramp8[256], uint16_t ramp5[32],
+                         float rampF[256], double gamma) {
+  for (int i = 0; i < 256; i++) {
+    double v = (double)i / 255.0;
+    double corrected = pow(v, 1.0 / gamma);
+    rampF[i] = (float)corrected;
+    ramp8[i] = (uint8_t)(corrected * 255.0);
+  }
+
+  for (int i = 0; i < 32; i++) {
+    double v = (double)i / 31.0;
+    double corrected = pow(v, 1.0 / gamma);
+    ramp5[i] = (uint16_t)(corrected * 31.0);
+  }
+}
+
+static inline uint8_t Expand5To8(uint16_t v5) {
+  return (uint8_t)((v5 << 3) | (v5 >> 2));
+}
+
+bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
+                               GLint srcFormat, GLint destFormat,
+                               GLint dataType, bool noGammaFix,
+                               const uint8_t gammaRamp8[256],
+                               const uint16_t gammaRamp5[32],
+                               uint8_t *dstRGBA8) {
+  if (!srcPixels || !dstRGBA8 || width <= 0 || height <= 0)
+    return false;
+
+  const size_t numPixels = (size_t)width * (size_t)height;
+  const bool forceOpaqueAlpha =
+      (destFormat == GL_RGB || destFormat == GL_RGB8 || destFormat == GL_RGB5);
+  const bool quantizeAlpha1Bit = (destFormat == GL_RGB5_A1);
+
+  if (dataType == GL_UNSIGNED_BYTE) {
+    const uint8_t *src = (const uint8_t *)srcPixels;
+    if (srcFormat == GL_RGB) {
+      for (size_t i = 0; i < numPixels; i++) {
+        uint8_t r = src[i * 3 + 0];
+        uint8_t g = src[i * 3 + 1];
+        uint8_t b = src[i * 3 + 2];
+        if (!noGammaFix) {
+          r = gammaRamp8[r];
+          g = gammaRamp8[g];
+          b = gammaRamp8[b];
+        }
+        dstRGBA8[i * 4 + 0] = r;
+        dstRGBA8[i * 4 + 1] = g;
+        dstRGBA8[i * 4 + 2] = b;
+        dstRGBA8[i * 4 + 3] = 255;
+      }
+      return true;
+    }
+
+    if (srcFormat == GL_BGR) {
+      for (size_t i = 0; i < numPixels; i++) {
+        uint8_t b = src[i * 3 + 0];
+        uint8_t g = src[i * 3 + 1];
+        uint8_t r = src[i * 3 + 2];
+        if (!noGammaFix) {
+          r = gammaRamp8[r];
+          g = gammaRamp8[g];
+          b = gammaRamp8[b];
+        }
+        dstRGBA8[i * 4 + 0] = r;
+        dstRGBA8[i * 4 + 1] = g;
+        dstRGBA8[i * 4 + 2] = b;
+        dstRGBA8[i * 4 + 3] = 255;
+      }
+      return true;
+    }
+
+    if (srcFormat == GL_RGBA || srcFormat == GL_BGRA) {
+      const bool swapRB = (srcFormat == GL_BGRA);
+      for (size_t i = 0; i < numPixels; i++) {
+        uint8_t c0 = src[i * 4 + 0];
+        uint8_t g = src[i * 4 + 1];
+        uint8_t c2 = src[i * 4 + 2];
+        uint8_t a = src[i * 4 + 3];
+        uint8_t r = swapRB ? c2 : c0;
+        uint8_t b = swapRB ? c0 : c2;
+        if (!noGammaFix) {
+          r = gammaRamp8[r];
+          g = gammaRamp8[g];
+          b = gammaRamp8[b];
+        }
+        if (forceOpaqueAlpha) {
+          a = 255;
+        } else if (quantizeAlpha1Bit) {
+          a = (a >= 128) ? 255 : 0;
+        }
+        dstRGBA8[i * 4 + 0] = r;
+        dstRGBA8[i * 4 + 1] = g;
+        dstRGBA8[i * 4 + 2] = b;
+        dstRGBA8[i * 4 + 3] = a;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  if (dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV && srcFormat == GL_BGRA) {
+    // Packed 16-bit ARGB 1555 (host endian after File.c ByteswapInts):
+    // bit 15 = A, bits 14..10 = R, bits 9..5 = G, bits 4..0 = B.
+    const uint16_t *src = (const uint16_t *)srcPixels;
+    for (size_t i = 0; i < numPixels; i++) {
+      uint16_t p = src[i];
+      uint16_t r5 = (p >> 10) & 0x1F;
+      uint16_t g5 = (p >> 5) & 0x1F;
+      uint16_t b5 = p & 0x1F;
+      uint16_t a1 = (p >> 15) & 0x01;
+      if (!noGammaFix) {
+        r5 = gammaRamp5[r5];
+        g5 = gammaRamp5[g5];
+        b5 = gammaRamp5[b5];
+      }
+      dstRGBA8[i * 4 + 0] = Expand5To8(r5);
+      dstRGBA8[i * 4 + 1] = Expand5To8(g5);
+      dstRGBA8[i * 4 + 2] = Expand5To8(b5);
+      dstRGBA8[i * 4 + 3] = forceOpaqueAlpha ? 255 : (a1 ? 255 : 0);
+    }
+    return true;
+  }
+
+  return false;
+}

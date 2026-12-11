@@ -449,7 +449,7 @@ int	shadowType = theNode->Kind;
 
 			/* SUBMIT THE MATRIX */
 
-	glMultMatrixf(theNode->BaseTransformMatrix.value);
+	OGL_Matrix_Mult(&theNode->BaseTransformMatrix);
 
 
 			/* SUBMIT SHADOW TEXTURE */
@@ -461,13 +461,14 @@ int	shadowType = theNode->Kind;
 
 	const AtlasGlyph* g = Atlas_GetGlyph(gAtlases[SPRITE_GROUP_EFFECTS], SHADOW_SObjType_Circular + shadowType);
 
-	glEnable(GL_CULL_FACE);
-	glBegin(GL_QUADS);
-	glTexCoord2f(g->u1, g->v2);	glVertex3f(-SHADOW_RADIUS, 0,  SHADOW_RADIUS);
-	glTexCoord2f(g->u2, g->v2);	glVertex3f( SHADOW_RADIUS, 0,  SHADOW_RADIUS);
-	glTexCoord2f(g->u2, g->v1);	glVertex3f( SHADOW_RADIUS, 0, -SHADOW_RADIUS);
-	glTexCoord2f(g->u1, g->v1);	glVertex3f(-SHADOW_RADIUS, 0, -SHADOW_RADIUS);
-	glEnd();
+	OGL_SetCullFace(true);
+	const OGLImmediateVertex quad[4] = {
+		{ -SHADOW_RADIUS, 0,  SHADOW_RADIUS, g->u1, g->v2, 1, 1, 1, 1 },
+		{  SHADOW_RADIUS, 0,  SHADOW_RADIUS, g->u2, g->v2, 1, 1, 1, 1 },
+		{  SHADOW_RADIUS, 0, -SHADOW_RADIUS, g->u2, g->v1, 1, 1, 1, 1 },
+		{ -SHADOW_RADIUS, 0, -SHADOW_RADIUS, g->u1, g->v1, 1, 1, 1, 1 },
+	};
+	OGL_DrawQuads(quad, 1, false);
 
 	OGL_PopState();
 }

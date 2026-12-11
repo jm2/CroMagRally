@@ -78,6 +78,7 @@ option(SDL_STATIC "Static link SDL" ${_sdl_static_default})
 unset(_sdl_static_default)
 
 option(SANITIZE "Build with asan/ubsan" OFF)
+option(CMR_USE_GLES3 "Use OpenGL ES 3.0 instead of desktop OpenGL (Linux)" OFF)
 set(CMR_MACOS_CODE_SIGN_IDENTITY "" CACHE STRING
 	"Code-signing identity for macOS release builds; leave empty for unsigned local builds")
 
@@ -184,49 +185,18 @@ if(NOT DEFINED POMME_BUILD_TESTING)
 endif()
 add_subdirectory(extern/Pomme)
 
-if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
-	# Configure gl4es for mobile (OpenGL ES 2.0)
-	set(STATICLIB ON CACHE BOOL "" FORCE)
-	set(DEFAULT_ES 2 CACHE STRING "" FORCE)
-	set(NO_GBM ON CACHE BOOL "" FORCE)
-	set(NOX11 ON CACHE BOOL "" FORCE)
-	set(NO_INIT_CONSTRUCTOR ON CACHE BOOL "" FORCE)
-	set(NOEGL ON CACHE BOOL "" FORCE)
-	
-	if(ANDROID)
-		set(ANDROID ON CACHE BOOL "" FORCE)
-		set(USE_ANDROID_LOG ON CACHE BOOL "" FORCE)
-	elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-		set(IOS ON CACHE BOOL "" FORCE)
-		add_compile_definitions(__IOS__)
-	elseif(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
-		set(TVOS ON CACHE BOOL "" FORCE)
-		add_compile_definitions(__TVOS__)
-	endif()
-	if(APPLE)
-		# Link the complete lookup table, including aliases ordinary game calls may
-		# never pull from the archive. Built for device and simulator configurations.
-		# Follow BUILD_TESTING on reconfigure as well as on the first configure.
-		set(GL4ES_BUILD_LINK_TEST "${BUILD_TESTING}" CACHE BOOL "" FORCE)
-	endif()
-	
-	# Build gl4es as a static lib
-	add_subdirectory(extern/gl4es)
-
-	# gl4es hard-codes its archive output to ${CMAKE_SOURCE_DIR}/lib, which resolves to the
-	# repo root here -- a single directory shared by every per-arch/SDK build tree, so one
-	# configuration's libGL.a would clobber another's. (The build scripts used to paper over
-	# this with `rm -rf lib`.) Redirect the static lib into this build tree so each
-	# configuration keeps its own copy and no stray repo-root lib/ is ever created.
-	if(TARGET GL)
-		set_target_properties(GL PROPERTIES
-			ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gl4es"
-			LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gl4es")
-	endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+	add_compile_definitions(__IOS__)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+	add_compile_definitions(__TVOS__)
 endif()
 
 if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
-	find_package(OpenGL REQUIRED)
+	if(CMR_USE_GLES3)
+		find_library(CMR_GLESV2_LIBRARY NAMES GLESv2 REQUIRED)
+	else()
+		find_package(OpenGL REQUIRED)
+	endif()
 endif()
 
 #------------------------------------------------------------------------------
@@ -260,9 +230,10 @@ if(WIN32)
 elseif(APPLE)
 	list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns)
 	set_source_files_properties(${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-	if(TVOS)
+	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		# tvOS-only NSUserDefaults storage bridge (the Caches dir SDL_GetPrefPath returns is
 		# purgeable). Objective-C, so it isn't matched by the .c/.cpp/.h glob above.
+		enable_language(OBJC)
 		list(APPEND GAME_SOURCES ${GAME_SRCDIR}/System/TVOSStorage.m)
 	endif()
 endif()
@@ -276,8 +247,9 @@ endif()
 target_include_directories(${GAME_TARGET} PRIVATE
 	${GAME_GENERATED_INCLUDE_DIR}
 	${GAME_SRCDIR}/Headers)
-if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
-	target_include_directories(${GAME_TARGET} PRIVATE extern/gl4es/include)
+
+if(CMR_USE_GLES3)
+	target_compile_definitions(${GAME_TARGET} PRIVATE CMR_USE_GLES3=1)
 endif()
 
 #------------------------------------------------------------------------------
@@ -291,7 +263,8 @@ add_compile_definitions(
 target_compile_definitions(${GAME_TARGET} PRIVATE
 	HQ_TERRAIN=1
 	ENABLE_LOADING_SCREEN=0
-	GL_SILENCE_DEPRECATION)
+	GL_SILENCE_DEPRECATION
+	GLES_SILENCE_DEPRECATION)
 
 if(NOT MSVC)
 	target_compile_options(${GAME_TARGET} PRIVATE
@@ -377,7 +350,11 @@ endif()
 # Link core dependencies
 target_link_libraries(${GAME_TARGET} PRIVATE Pomme)
 if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
-	target_link_libraries(${GAME_TARGET} PRIVATE OpenGL::GL)
+	if(CMR_USE_GLES3)
+		target_link_libraries(${GAME_TARGET} PRIVATE ${CMR_GLESV2_LIBRARY})
+	else()
+		target_link_libraries(${GAME_TARGET} PRIVATE OpenGL::GL)
+	endif()
 endif()
 
 if(WIN32)
@@ -404,8 +381,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 		"-framework CoreGraphics"
 		"-framework Metal"
 	)
-	# Link gl4es static library
-	target_link_libraries(${GAME_TARGET} PRIVATE GL)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
@@ -423,13 +398,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		"-framework CoreGraphics"
 		"-framework Metal"
 	)
-	# Link gl4es static library
-	target_link_libraries(${GAME_TARGET} PRIVATE GL)
 endif()
 
 if(ANDROID)
-	# Link gl4es static library
-	target_link_libraries(${GAME_TARGET} PRIVATE log android OpenSLES GL dl)
+	target_link_libraries(${GAME_TARGET} PRIVATE log android OpenSLES GLESv3 dl)
 endif()
 
 #------------------------------------------------------------------------------
@@ -692,6 +664,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 	add_test(NAME game_simulation COMMAND CroMagRallyGameSimulationTests)
 	cmr_add_gameplay_test(CroMagRallyFiniteGuardTests finite_guard Tests/FiniteGuardTests.c Source/System/FiniteGuard.c)
 	cmr_add_gameplay_test(CroMagRallyFenceCollisionTests fence_collision Tests/FenceCollisionTests.c Source/Terrain/Fences.c Source/3D/3DMath.c)
+	cmr_add_gameplay_test(CroMagRallyRendererTests renderer Tests/RendererTests.c Source/3D/OGL_RendererMath.c Source/3D/3DMath.c)
 	add_executable(CroMagRallyAssetLoaderTests Tests/AssetLoaderTests.c
 		Source/3D/BG3DValidation.c Source/System/LZSSDecode.c)
 	target_include_directories(CroMagRallyAssetLoaderTests PRIVATE ${GAME_GENERATED_INCLUDE_DIR} ${GAME_SRCDIR}/Headers)

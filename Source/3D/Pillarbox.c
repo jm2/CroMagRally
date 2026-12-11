@@ -81,33 +81,32 @@ static void DrawPillarbox(ObjNode* objNode)
 			tcR2 = .5f;
 		}
 
-		glColor4f(gPillarboxBrightness, gPillarboxBrightness, gPillarboxBrightness, 1);
-		glBegin(GL_QUADS);
-		glTexCoord2f(tcL1, tcB);		glVertex3f(qL1, qB, z);		// Quad 1 (right)
-		glTexCoord2f(tcR1, tcB);		glVertex3f(qR1, qB, z);
-		glTexCoord2f(tcR1, tcT);		glVertex3f(qR1, qT, z);
-		glTexCoord2f(tcL1, tcT);		glVertex3f(qL1, qT, z);
-		glTexCoord2f(tcL2, tcB);		glVertex3f(qL2, qB, z);		// Quad 2 (left)
-		glTexCoord2f(tcR2, tcB);		glVertex3f(qR2, qB, z);
-		glTexCoord2f(tcR2, tcT);		glVertex3f(qR2, qT, z);
-		glTexCoord2f(tcL2, tcT);		glVertex3f(qL2, qT, z);
-		glEnd();
+		OGL_SetColor(gPillarboxBrightness, gPillarboxBrightness, gPillarboxBrightness, 1);
+		const OGLImmediateVertex texQuads[8] = {
+			{ qL1, qB, z, tcL1, tcB, 1, 1, 1, 1 },		// Quad 1 (right)
+			{ qR1, qB, z, tcR1, tcB, 1, 1, 1, 1 },
+			{ qR1, qT, z, tcR1, tcT, 1, 1, 1, 1 },
+			{ qL1, qT, z, tcL1, tcT, 1, 1, 1, 1 },
+			{ qL2, qB, z, tcL2, tcB, 1, 1, 1, 1 },		// Quad 2 (left)
+			{ qR2, qB, z, tcR2, tcB, 1, 1, 1, 1 },
+			{ qR2, qT, z, tcR2, tcT, 1, 1, 1, 1 },
+			{ qL2, qT, z, tcL2, tcT, 1, 1, 1, 1 },
+		};
+		OGL_DrawQuads(texQuads, 2, false);
 
-		glEnable(GL_BLEND);
-		glDisable(GL_TEXTURE_2D);
-		glBegin(GL_QUADS);
-		glColor4f(0,0,0,shadowOpacity);
-		glVertex3f(qL1, qT, z);		// Quad 1 (right)
-		glVertex3f(qL1, qB, z);
-		glColor4f(0,0,0,0);
-		glVertex3f(qR3, qB, z);
-		glVertex3f(qR3, qT, z);
-		glVertex3f(qL3, qT, z);		// Quad 2 (left)
-		glVertex3f(qL3, qB, z);
-		glColor4f(0,0,0,shadowOpacity);
-		glVertex3f(qR2, qB, z);
-		glVertex3f(qR2, qT, z);
-		glEnd();
+		OGL_SetBlend(true);
+		OGL_SetTexturing(false);
+		const OGLImmediateVertex shadowQuads[8] = {
+			{ qL1, qT, z, 0, 0, 0, 0, 0, shadowOpacity },	// Quad 1 (right)
+			{ qL1, qB, z, 0, 0, 0, 0, 0, shadowOpacity },
+			{ qR3, qB, z, 0, 0, 0, 0, 0, 0 },
+			{ qR3, qT, z, 0, 0, 0, 0, 0, 0 },
+			{ qL3, qT, z, 0, 0, 0, 0, 0, 0 },				// Quad 2 (left)
+			{ qL3, qB, z, 0, 0, 0, 0, 0, 0 },
+			{ qR2, qB, z, 0, 0, 0, 0, 0, shadowOpacity },
+			{ qR2, qT, z, 0, 0, 0, 0, 0, shadowOpacity },
+		};
+		OGL_DrawQuads(shadowQuads, 2, true);
 	}
 	else // tallscreen
 	{
@@ -148,33 +147,32 @@ static void DrawPillarbox(ObjNode* objNode)
 			tcB2 = 0.5f + .5f * zoom;
 		}
 
-		glColor4f(gPillarboxBrightness, gPillarboxBrightness, gPillarboxBrightness, 1);
-		glBegin(GL_QUADS);
-		glTexCoord2f(tcL, tcB1);		glVertex3f(qL, qB1, z);		// Quad 1 (top)
-		glTexCoord2f(tcR, tcB1);		glVertex3f(qR, qB1, z);
-		glTexCoord2f(tcR, tcT1);		glVertex3f(qR, qT1, z);
-		glTexCoord2f(tcL, tcT1);		glVertex3f(qL, qT1, z);
-		glTexCoord2f(tcL, tcB2);		glVertex3f(qL, qB2, z);		// Quad 2 (bottom)
-		glTexCoord2f(tcR, tcB2);		glVertex3f(qR, qB2, z);
-		glTexCoord2f(tcR, tcT2);		glVertex3f(qR, qT2, z);
-		glTexCoord2f(tcL, tcT2);		glVertex3f(qL, qT2, z);
-		glEnd();
+		OGL_SetColor(gPillarboxBrightness, gPillarboxBrightness, gPillarboxBrightness, 1);
+		const OGLImmediateVertex texQuads[8] = {
+			{ qL, qB1, z, tcL, tcB1, 1, 1, 1, 1 },		// Quad 1 (top)
+			{ qR, qB1, z, tcR, tcB1, 1, 1, 1, 1 },
+			{ qR, qT1, z, tcR, tcT1, 1, 1, 1, 1 },
+			{ qL, qT1, z, tcL, tcT1, 1, 1, 1, 1 },
+			{ qL, qB2, z, tcL, tcB2, 1, 1, 1, 1 },		// Quad 2 (bottom)
+			{ qR, qB2, z, tcR, tcB2, 1, 1, 1, 1 },
+			{ qR, qT2, z, tcR, tcT2, 1, 1, 1, 1 },
+			{ qL, qT2, z, tcL, tcT2, 1, 1, 1, 1 },
+		};
+		OGL_DrawQuads(texQuads, 2, false);
 
-		glEnable(GL_BLEND);
-		glDisable(GL_TEXTURE_2D);
-		glBegin(GL_QUADS);
-		glColor4f(0,0,0,shadowOpacity);
-		glVertex3f(qL, qB1, z);		// Quad 1 (top)
-		glVertex3f(qR, qB1, z);
-		glColor4f(0,0,0,0);
-		glVertex3f(qR, qT3, z);
-		glVertex3f(qL, qT3, z);
-		glVertex3f(qL, qB3, z);
-		glVertex3f(qR, qB3, z);
-		glColor4f(0,0,0,shadowOpacity);
-		glVertex3f(qR, qT2, z);		// Quad 2 (bottom)
-		glVertex3f(qL, qT2, z);
-		glEnd();
+		OGL_SetBlend(true);
+		OGL_SetTexturing(false);
+		const OGLImmediateVertex shadowQuads[8] = {
+			{ qL, qB1, z, 0, 0, 0, 0, 0, shadowOpacity },	// Quad 1 (top)
+			{ qR, qB1, z, 0, 0, 0, 0, 0, shadowOpacity },
+			{ qR, qT3, z, 0, 0, 0, 0, 0, 0 },
+			{ qL, qT3, z, 0, 0, 0, 0, 0, 0 },
+			{ qL, qB3, z, 0, 0, 0, 0, 0, 0 },
+			{ qR, qB3, z, 0, 0, 0, 0, 0, 0 },
+			{ qR, qT2, z, 0, 0, 0, 0, 0, shadowOpacity },	// Quad 2 (bottom)
+			{ qL, qT2, z, 0, 0, 0, 0, 0, shadowOpacity },
+		};
+		OGL_DrawQuads(shadowQuads, 2, true);
 	}
 }
 

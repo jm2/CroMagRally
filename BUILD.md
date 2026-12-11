@@ -22,7 +22,7 @@ If you already cloned without `--recurse-submodules`, populate the pinned source
 git submodule update --init --recursive
 ```
 
-The repository pins SDL3, Pomme, and gl4es as submodules. Desktop builds use SDL3 and Pomme; the mobile builds also use gl4es. The default build compiles the pinned `extern/SDL3` checkout on every platform, so it does not silently select a different system SDL release. When updating a gitlink, review the dependency's license files and keep `THIRD-PARTY-LICENSES.md` in sync.
+The repository pins SDL3 and Pomme as submodules. All platforms share the shader-based OpenGL ES 3.0 / Desktop Core OpenGL 3.3+ renderer. The default build compiles the pinned `extern/SDL3` checkout on every platform, so it does not silently select a different system SDL release. When updating a gitlink, review the dependency's license files and keep `THIRD-PARTY-LICENSES.md` in sync.
 
 If you want to build the game **manually** instead, the rest of this document describes how to do just that on each of the big 3 desktop operating systems.
 
@@ -135,7 +135,7 @@ The unsigned `.ipa` / `.app` must be re-signed (AltStore / Sideloadly, or your o
 
 ## Licensing packaged builds
 
-Distributions must include both [LICENSE.md](LICENSE.md) and [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). The latter contains the notices for the pinned SDL3, Pomme, and gl4es sources and for directly vendored support code and data. A system-provided SDL package remains subject to that package’s own license-distribution rules.
+Distributions must include both [LICENSE.md](LICENSE.md) and [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). The latter contains the notices for the pinned SDL3 and Pomme sources and for directly vendored support code and data. A system-provided SDL package remains subject to that package’s own license-distribution rules.
 ## Startup smoke tests
 
 On Linux, `python3 Tests/StartupSmokeTests.py <path-to-CroMagRally>` exercises
