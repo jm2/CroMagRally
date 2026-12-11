@@ -541,12 +541,27 @@ void DoSDLMaintenance(void) {
     case SDL_EVENT_FINGER_DOWN: {
 #if !defined(__TVOS__)
       SDL_TouchID tid = event.tfinger.touchID;
+      SDL_TouchDeviceType dtype = SDL_GetTouchDeviceType(tid);
+      const char *dname = SDL_GetTouchDeviceName(tid);
       TouchConfig cfg = GetCurrentTouchConfig();
+      bool wasVisible = gTouchState.visible;
       if (TouchControls_HandleFingerDown(
               &gTouchState, &cfg, gTouchLayoutValid ? &gTouchLayout : NULL,
-              tid, SDL_GetTouchDeviceType(tid), SDL_GetTouchDeviceName(tid),
-              event.tfinger.fingerID, event.tfinger.x, event.tfinger.y)) {
+              tid, dtype, dname, event.tfinger.fingerID, event.tfinger.x,
+              event.tfinger.y)) {
         gUserPrefersGamepad = false;
+        if (!wasVisible) {
+          SDL_Log("Touch overlay activated: touchID=%llu type=%d name='%s'",
+                  (unsigned long long)tid, (int)dtype, dname ? dname : "");
+        }
+      } else {
+        static SDL_TouchID sLastRejectedTouchID = 0;
+        if (tid != sLastRejectedTouchID) {
+          sLastRejectedTouchID = tid;
+          SDL_Log("Touch FINGER_DOWN ignored: touchID=%llu type=%d name='%s' mode=%u",
+                  (unsigned long long)tid, (int)dtype, dname ? dname : "",
+                  (unsigned)cfg.overlayMode);
+        }
       }
 #endif
       break;

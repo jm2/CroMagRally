@@ -34,6 +34,37 @@ static bool ContainsCaseInsensitive(const char *haystack, const char *needle) {
   return false;
 }
 
+static bool EqualsCaseInsensitive(const char *a, const char *b) {
+  if (!a || !b)
+    return false;
+  while (*a && *b) {
+    if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+      return false;
+    a++;
+    b++;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
+static bool ContainsWordCaseInsensitive(const char *haystack, const char *word) {
+  if (!haystack || !word || !word[0])
+    return false;
+  size_t wlen = strlen(word);
+  for (const char *h = haystack; *h; h++) {
+    bool startBoundary = (h == haystack) || !isalnum((unsigned char)h[-1]);
+    if (!startBoundary)
+      continue;
+    size_t i = 0;
+    while (i < wlen && h[i] &&
+           tolower((unsigned char)h[i]) == tolower((unsigned char)word[i])) {
+      i++;
+    }
+    if (i == wlen && (!h[i] || !isalnum((unsigned char)h[i])))
+      return true;
+  }
+  return false;
+}
+
 void TouchControls_Reset(TouchControllerState *state) {
   if (!state)
     return;
@@ -74,13 +105,20 @@ bool TouchControls_IsDirectTouchDeviceAllowed(SDL_TouchID touchID,
 
   // Belt-and-suspenders guard against external controllers / trackpads / pens
   // whose OS driver or XInput2/evdev layer misreports them as direct touch.
+  // Note: Do NOT block "virtual" (SDL3 Wayland names wl_touch "Virtual core
+  // touch (seat0)") or "wacom" (2-in-1 laptops like ThinkPad X1 Yoga use
+  // Wacom finger digitizers such as "Wacom HID ... Finger" / "Wacom Pen and
+  // multitouch sensor Finger").
   if (deviceName && deviceName[0] != '\0') {
+    if (EqualsCaseInsensitive(deviceName, "pen") ||
+        EqualsCaseInsensitive(deviceName, "pen_input"))
+      return false;
+
     static const char *const kBlockedSubstrings[] = {
         "touchpad",    "trackpad",   "clickpad",    "steam",
         "valve",       "dualsense",  "dualshock",   "playstation",
-        "sony",        "controller", "gamepad",     "joystick",
-        "wacom",       "stylus",     "eraser",      "pen",
-        "mouse",       "virtual",
+        "controller",  "gamepad",    "joystick",    "stylus",
+        "eraser",      "mouse",      "intuos",      "bamboo",
     };
     const size_t numBlocked =
         sizeof(kBlockedSubstrings) / sizeof(kBlockedSubstrings[0]);
@@ -88,6 +126,13 @@ bool TouchControls_IsDirectTouchDeviceAllowed(SDL_TouchID touchID,
       if (ContainsCaseInsensitive(deviceName, kBlockedSubstrings[i]))
         return false;
     }
+
+    // Reject standalone pen nodes (e.g. "Wacom HID 5266 Pen") while allowing
+    // combo touchscreens whose finger node is named "... Pen and multitouch
+    // sensor Finger".
+    if (ContainsWordCaseInsensitive(deviceName, "pen") &&
+        !ContainsWordCaseInsensitive(deviceName, "finger"))
+      return false;
   }
 
   return true;

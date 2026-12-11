@@ -29,13 +29,24 @@ static const TouchButtonSpec *FindButton(const TouchLayout *layout,
 }
 
 static void TestDeviceFiltering(void) {
-  // Authentic direct touchscreens are allowed
+  // Authentic direct touchscreens are allowed (including Wayland wl_touch and
+  // 2-in-1 Wacom combo finger digitizers such as ThinkPad X1 Yoga).
   CHECK(TouchControls_IsDirectTouchDeviceAllowed(1, SDL_TOUCH_DEVICE_DIRECT, ""));
   CHECK(TouchControls_IsDirectTouchDeviceAllowed(2, SDL_TOUCH_DEVICE_DIRECT, NULL));
   CHECK(TouchControls_IsDirectTouchDeviceAllowed(
       3, SDL_TOUCH_DEVICE_DIRECT, "ELAN Touchscreen"));
   CHECK(TouchControls_IsDirectTouchDeviceAllowed(
       4, SDL_TOUCH_DEVICE_DIRECT, "Goodix Capacitive TouchScreen"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      40, SDL_TOUCH_DEVICE_DIRECT, "Virtual core touch (seat0)"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      41, SDL_TOUCH_DEVICE_DIRECT, "xwayland-touch:10"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      42, SDL_TOUCH_DEVICE_DIRECT, "Wacom HID 5266 Finger"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      43, SDL_TOUCH_DEVICE_DIRECT, "Wacom Pen and multitouch sensor Finger"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      44, SDL_TOUCH_DEVICE_DIRECT, "touch"));
 
   // Invalid / mouse / pen synthetic touch IDs rejected
   CHECK(!TouchControls_IsDirectTouchDeviceAllowed(0, SDL_TOUCH_DEVICE_DIRECT, ""));
@@ -67,6 +78,12 @@ static void TestDeviceFiltering(void) {
       15, SDL_TOUCH_DEVICE_DIRECT, "Wacom Intuos Pen"));
   CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
       16, SDL_TOUCH_DEVICE_DIRECT, "HID Stylus"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      17, SDL_TOUCH_DEVICE_DIRECT, "pen"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      18, SDL_TOUCH_DEVICE_DIRECT, "Wacom HID 5266 Pen"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      19, SDL_TOUCH_DEVICE_DIRECT, "Wacom Pen and multitouch sensor Pen"));
 }
 
 static void TestActivationAndHiding(void) {
