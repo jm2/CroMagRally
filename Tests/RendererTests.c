@@ -266,7 +266,14 @@ static void TestAchievedRefreshRate(void) {
   CHECK(OGL_SelectAchievedRefreshRate(80, 78, 78) == 80);
   CHECK(OGL_SelectAchievedRefreshRate(120, 120, 75) == 75);
   CHECK(OGL_SelectAchievedRefreshRate(120, 120, 72) == 72);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 69) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 69) == 69);
+
+  // Sustained rates outside narrow jitter tolerance track smoothly (no 101->102 cliff)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 101) == 101);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 102) == 102);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 91) == 90);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 117) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 116) == 116);
 
   // Standard 60 Hz panel never reports above panel max
   CHECK(OGL_SelectAchievedRefreshRate(60, 120, 120) == 60);

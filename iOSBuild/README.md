@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - **Xcode 15+** with iOS SDK
-- **CMake 3.21+** (`brew install cmake`)
+- **CMake 3.28+** (`brew install cmake`) for the default ANGLE Xcode build (CMake 3.21+ for `-DCMR_USE_IOS_ANGLE=OFF` or non-Xcode generators)
 - **macOS** (required for iOS development)
 
 Run every command below from the repository root (the directory containing

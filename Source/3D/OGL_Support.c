@@ -1064,6 +1064,11 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
 
 #if defined(CMR_IOS_ANGLE)
   if (OGL_Context_ANGLE_IsBackgrounded()) {
+    // Keep DrawTerrain's CPU-only supertile release pass running while GPU
+    // rendering is gated off so background frames cannot exhaust the pool.
+    if (drawRoutine == DrawTerrain) {
+      ReleaseUnusedSuperTiles();
+    }
     SDL_Delay(16);
     return;
   }
