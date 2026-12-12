@@ -27,49 +27,70 @@ void OGL_BuildOrthoMatrix(OGLMatrix4x4 *out, float left, float right,
 
 void OGL_ComputeNormalMatrix(const OGLMatrix4x4 *mv, float out3x3[9]) {
   const float *m = mv->value;
-  float a00 = m[M00], a01 = m[M01], a02 = m[M02];
-  float a10 = m[M10], a11 = m[M11], a12 = m[M12];
-  float a20 = m[M20], a21 = m[M21], a22 = m[M22];
+  double a00 = m[M00], a01 = m[M01], a02 = m[M02];
+  double a10 = m[M10], a11 = m[M11], a12 = m[M12];
+  double a20 = m[M20], a21 = m[M21], a22 = m[M22];
 
   // Cofactor matrix C satisfies C / det(A) = inverse(transpose(A)).
-  float c00 = a11 * a22 - a12 * a21;
-  float c01 = a12 * a20 - a10 * a22;
-  float c02 = a10 * a21 - a11 * a20;
+  double c00 = a11 * a22 - a12 * a21;
+  double c01 = a12 * a20 - a10 * a22;
+  double c02 = a10 * a21 - a11 * a20;
 
-  float c10 = a21 * a02 - a22 * a01;
-  float c11 = a22 * a00 - a20 * a02;
-  float c12 = a20 * a01 - a21 * a00;
+  double c10 = a21 * a02 - a22 * a01;
+  double c11 = a22 * a00 - a20 * a02;
+  double c12 = a20 * a01 - a21 * a00;
 
-  float c20 = a01 * a12 - a02 * a11;
-  float c21 = a02 * a10 - a00 * a12;
-  float c22 = a00 * a11 - a01 * a10;
+  double c20 = a01 * a12 - a02 * a11;
+  double c21 = a02 * a10 - a00 * a12;
+  double c22 = a00 * a11 - a01 * a10;
 
-  float det = a00 * c00 + a01 * c01 + a02 * c02;
-  if (fabsf(det) < 1e-12f) {
+  double maxAbs = 0.0;
+  const double elems[9] = {a00, a01, a02, a10, a11, a12, a20, a21, a22};
+  for (int i = 0; i < 9; i++) {
+    double mag = fabs(elems[i]);
+    if (mag > maxAbs)
+      maxAbs = mag;
+  }
+
+  double det = a00 * c00 + a01 * c01 + a02 * c02;
+  double scaleCube = maxAbs * maxAbs * maxAbs;
+  if (!(maxAbs > 0.0) || !isfinite(det) || !isfinite(scaleCube) ||
+      fabs(det) <= 1e-12 * scaleCube) {
     // Singular fallback: upper 3x3 column-major.
-    out3x3[0] = a00;
-    out3x3[1] = a10;
-    out3x3[2] = a20;
-    out3x3[3] = a01;
-    out3x3[4] = a11;
-    out3x3[5] = a21;
-    out3x3[6] = a02;
-    out3x3[7] = a12;
-    out3x3[8] = a22;
+    out3x3[0] = m[M00];
+    out3x3[1] = m[M10];
+    out3x3[2] = m[M20];
+    out3x3[3] = m[M01];
+    out3x3[4] = m[M11];
+    out3x3[5] = m[M21];
+    out3x3[6] = m[M02];
+    out3x3[7] = m[M12];
+    out3x3[8] = m[M22];
     return;
   }
 
-  float invDet = 1.0f / det;
+  double invDet = 1.0 / det;
   // Store column-major for glUniformMatrix3fv(..., GL_FALSE, ...).
-  out3x3[0] = c00 * invDet;
-  out3x3[1] = c10 * invDet;
-  out3x3[2] = c20 * invDet;
-  out3x3[3] = c01 * invDet;
-  out3x3[4] = c11 * invDet;
-  out3x3[5] = c21 * invDet;
-  out3x3[6] = c02 * invDet;
-  out3x3[7] = c12 * invDet;
-  out3x3[8] = c22 * invDet;
+  float invT[9] = {
+      (float)(c00 * invDet), (float)(c10 * invDet), (float)(c20 * invDet),
+      (float)(c01 * invDet), (float)(c11 * invDet), (float)(c21 * invDet),
+      (float)(c02 * invDet), (float)(c12 * invDet), (float)(c22 * invDet),
+  };
+  for (int i = 0; i < 9; i++) {
+    if (!isfinite(invT[i])) {
+      out3x3[0] = m[M00];
+      out3x3[1] = m[M10];
+      out3x3[2] = m[M20];
+      out3x3[3] = m[M01];
+      out3x3[4] = m[M11];
+      out3x3[5] = m[M21];
+      out3x3[6] = m[M02];
+      out3x3[7] = m[M12];
+      out3x3[8] = m[M22];
+      return;
+    }
+  }
+  memcpy(out3x3, invT, sizeof(invT));
 }
 
 void OGL_Matrix_PostMultiply(OGLMatrix4x4 *current, const OGLMatrix4x4 *m) {
