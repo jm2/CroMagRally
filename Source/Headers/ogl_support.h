@@ -301,6 +301,8 @@ typedef struct {
 
 void OGL_Boot(void);
 void OGL_Shutdown(void);
+void OGL_OnAppWillEnterBackground(void);
+void OGL_OnAppDidEnterForeground(void);
 void OGL_NewViewDef(OGLSetupInputType *viewDef);
 void OGL_SetupGameView(OGLSetupInputType *setupDefPtr);
 void OGL_DisposeGameView(void);

@@ -244,3 +244,65 @@ bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
 
   return false;
 }
+
+static int SnapNearStandardRefreshTier(int hz) {
+  static const int kStandardTiers[] = {30, 40, 48, 60, 72, 75, 80, 90, 120, 144, 165, 240};
+  const int numTiers = (int)(sizeof(kStandardTiers) / sizeof(kStandardTiers[0]));
+  int bestTier = hz;
+  int bestDiff = 4; // snap only when within <= 3 Hz of the closest tier
+  for (int i = 0; i < numTiers; i++) {
+    int diff = hz - kStandardTiers[i];
+    if (diff < 0)
+      diff = -diff;
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestTier = kStandardTiers[i];
+    }
+  }
+  return bestTier;
+}
+
+static int SnapSustainedRate(int measuredHz) {
+  static const int kStandardTiers[] = {30, 40, 48, 60, 72, 75, 80, 90, 120, 144, 165, 240};
+  const int numTiers = (int)(sizeof(kStandardTiers) / sizeof(kStandardTiers[0]));
+  int bestTier = measuredHz;
+  int bestDiff = 3; // snap only within <= 2 Hz (smaller than 72/75 gap)
+  for (int i = 0; i < numTiers; i++) {
+    int diff = measuredHz - kStandardTiers[i];
+    if (diff < 0)
+      diff = -diff;
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestTier = kStandardTiers[i];
+    }
+  }
+  return bestTier;
+}
+
+int OGL_SelectAchievedRefreshRate(int displayMaxHz, int displayLinkHz,
+                                  int measuredSwapHz) {
+  int effectiveHz = 60;
+  if (displayLinkHz > 0) {
+    effectiveHz = SnapNearStandardRefreshTier(displayLinkHz);
+  } else if (displayMaxHz > 0) {
+    effectiveHz = SnapNearStandardRefreshTier(displayMaxHz);
+  }
+
+  if (displayMaxHz > 0) {
+    int snappedMax = SnapNearStandardRefreshTier(displayMaxHz);
+    if (effectiveHz > snappedMax)
+      effectiveHz = snappedMax;
+  }
+
+  // Keep a narrow jitter tolerance (<= 3 Hz) around the OS-granted cadence so
+  // steady 117-120 Hz swaps still report 120 Hz. Outside that band, report the
+  // sustained achieved rate (snapping only within <= 2 Hz of a standard tier)
+  // to avoid abrupt rate cliffs between e.g. 101 and 102 FPS.
+  if (measuredSwapHz > 0 && measuredSwapHz + 3 < effectiveHz) {
+    int sustained = SnapSustainedRate(measuredSwapHz);
+    if (sustained < effectiveHz)
+      effectiveHz = sustained;
+  }
+
+  return effectiveHz > 0 ? effectiveHz : 60;
+}

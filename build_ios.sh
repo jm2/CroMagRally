@@ -8,6 +8,14 @@ set -e
 #   CODE_SIGNING_ALLOWED   set to NO for an unsigned build   (default: YES)
 #   PACKAGE                set to 1 to emit a sideloadable    (default: 0)
 #                          unsigned .ipa (device target only)
+#   ANGLE_IOS_DIR          optional local path to extracted   (default: auto-download)
+#                          angle-ios release directory
+#   IOS_DEPLOYMENT_TARGET  override minimum iOS version       (default: 13.0)
+
+ANGLE_IOS_REPO="jm2/angle-ios"
+ANGLE_IOS_TAG="angle-2026-12-11-f324db16"
+ANGLE_IOS_SHA256="9710d2edac10cc6a0accc29ea66c18239f2db72c77e1aae7daff21f0af226e30"
+IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-13.0}"
 
 if [ "$#" -gt 1 ]; then
     echo "Usage: $0 [device|simulator]" >&2
@@ -42,18 +50,67 @@ if [ ! -f "extern/SDL3/CMakeLists.txt" ]; then
     exit 1
 fi
 
+# Step 0b: Resolve ANGLE (Metal backend) XCFrameworks for iOS.
+if [ -n "${ANGLE_IOS_DIR:-}" ]; then
+    RESOLVED_ANGLE_DIR="$(cd "$ANGLE_IOS_DIR" && pwd)"
+    echo "=== Using local ANGLE_IOS_DIR: $RESOLVED_ANGLE_DIR ==="
+else
+    ANGLE_CACHE_BASE="cache/angle-ios/${ANGLE_IOS_TAG}"
+    RESOLVED_ANGLE_DIR="$(pwd)/${ANGLE_CACHE_BASE}/angle-ios"
+    ANGLE_MARKER="${ANGLE_CACHE_BASE}/.sha256"
+
+    if [ ! -f "$RESOLVED_ANGLE_DIR/include/EGL/egl.h" ] \
+        || [ ! -d "$RESOLVED_ANGLE_DIR/libEGL.xcframework" ] \
+        || [ ! -d "$RESOLVED_ANGLE_DIR/libGLESv2.xcframework" ] \
+        || [ ! -f "$ANGLE_MARKER" ] \
+        || [ "$(cat "$ANGLE_MARKER")" != "$ANGLE_IOS_SHA256" ]; then
+        ARCHIVE_NAME="angle-ios-${ANGLE_IOS_TAG}.tar.gz"
+        DOWNLOAD_URL="https://github.com/${ANGLE_IOS_REPO}/releases/download/${ANGLE_IOS_TAG}/${ARCHIVE_NAME}"
+        echo "=== Downloading ANGLE for iOS (${ANGLE_IOS_TAG}) ==="
+        rm -rf "$ANGLE_CACHE_BASE"
+        mkdir -p "$ANGLE_CACHE_BASE"
+        TMP_ARCHIVE="${ANGLE_CACHE_BASE}/${ARCHIVE_NAME}.tmp"
+        curl -fsSL --retry 3 --retry-delay 2 "$DOWNLOAD_URL" -o "$TMP_ARCHIVE"
+
+        ACTUAL_SHA256="$(shasum -a 256 "$TMP_ARCHIVE" | awk '{print $1}')"
+        if [ "$ACTUAL_SHA256" != "$ANGLE_IOS_SHA256" ]; then
+            echo "Error: SHA-256 mismatch for ${ARCHIVE_NAME}!" >&2
+            echo "  Expected: ${ANGLE_IOS_SHA256}" >&2
+            echo "  Actual:   ${ACTUAL_SHA256}" >&2
+            rm -f "$TMP_ARCHIVE"
+            exit 1
+        fi
+
+        tar -xzf "$TMP_ARCHIVE" -C "$ANGLE_CACHE_BASE"
+        rm -f "$TMP_ARCHIVE"
+        printf '%s\n' "$ANGLE_IOS_SHA256" > "$ANGLE_MARKER"
+    else
+        echo "=== Using cached ANGLE for iOS (${ANGLE_IOS_TAG}) ==="
+    fi
+fi
+
+if [ ! -f "$RESOLVED_ANGLE_DIR/include/EGL/egl.h" ] \
+    || [ ! -d "$RESOLVED_ANGLE_DIR/libEGL.xcframework" ] \
+    || [ ! -d "$RESOLVED_ANGLE_DIR/libGLESv2.xcframework" ]; then
+    echo "Error: ANGLE directory is incomplete: $RESOLVED_ANGLE_DIR" >&2
+    exit 1
+fi
+
 # Step 1: Configure with CMake
-echo "=== Configuring CMake for iOS ($SDK) ==="
+echo "=== Configuring CMake for iOS ($SDK, deployment target $IOS_DEPLOYMENT_TARGET) ==="
 cmake -G Xcode \
     -S . \
     -B "$BUILD_DIR" \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT="$SDK" \
     -DCMAKE_OSX_ARCHITECTURES="$ARCHS" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
     -DBUILD_SDL_FROM_SOURCE=ON \
     -DSDL_STATIC=ON \
     -DSDL_SHARED=OFF \
+    -DSDL_OPENGLES=OFF \
+    -DCMR_USE_IOS_ANGLE=ON \
+    -DCMR_ANGLE_IOS_DIR="$RESOLVED_ANGLE_DIR" \
     -DCMAKE_BUILD_TYPE=Release
 
 # Step 2: Build. CI sets CODE_SIGNING_ALLOWED=NO so a hosted runner with no Apple certs
@@ -67,6 +124,32 @@ cmake --build "$BUILD_DIR" --config Release "${BUILD_EXTRA[@]}"
 
 echo "=== Build complete! ==="
 APP_BUNDLE="$BUILD_DIR/$OUT_SUBDIR/CroMagRally.app"
+
+# Verify ANGLE frameworks are embedded and Apple OpenGLES.framework is NOT linked.
+for fw in libEGL libGLESv2; do
+    if [ ! -f "$APP_BUNDLE/Frameworks/${fw}.framework/${fw}" ]; then
+        echo "Error: Missing embedded framework $APP_BUNDLE/Frameworks/${fw}.framework/${fw}" >&2
+        exit 1
+    fi
+done
+
+OTOOL_DEPS="$(otool -L "$APP_BUNDLE/CroMagRally")"
+if ! printf '%s\n' "$OTOOL_DEPS" | grep -q '@rpath/libEGL.framework/libEGL'; then
+    echo "Error: CroMagRally binary is not linked against @rpath/libEGL.framework/libEGL" >&2
+    printf '%s\n' "$OTOOL_DEPS" >&2
+    exit 1
+fi
+if ! printf '%s\n' "$OTOOL_DEPS" | grep -q '@rpath/libGLESv2.framework/libGLESv2'; then
+    echo "Error: CroMagRally binary is not linked against @rpath/libGLESv2.framework/libGLESv2" >&2
+    printf '%s\n' "$OTOOL_DEPS" >&2
+    exit 1
+fi
+if printf '%s\n' "$OTOOL_DEPS" | grep -q 'OpenGLES.framework'; then
+    echo "Error: CroMagRally binary unexpectedly links Apple OpenGLES.framework alongside ANGLE!" >&2
+    printf '%s\n' "$OTOOL_DEPS" >&2
+    exit 1
+fi
+echo "Verified ANGLE Metal linkage (libEGL + libGLESv2 embedded, OpenGLES.framework absent)."
 
 # Step 3 (optional): wrap the .app in the conventional Payload/ layout as an UNSIGNED .ipa
 # for sideload/re-sign tools (AltStore / Sideloadly). Device target only.
