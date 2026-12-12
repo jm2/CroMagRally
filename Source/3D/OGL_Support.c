@@ -814,8 +814,8 @@ void OGL_DisposeGameView(void) {
 /**************** OGL: CREATE DRAW CONTEXT *********************/
 
 static void ReportMissingGLContext(const char *origErr) {
-  char probeInfo[256] = {0};
 #if !CMR_GLES3 && !defined(__APPLE__)
+  char probeInfo[256] = {0};
   // Probe a default/lower-version context on a hidden window so older Windows
   // or Linux GPUs (e.g. GL 3.1 Intel HD 2000/3000) report their detected GPU
   // and OpenGL version alongside the OpenGL 3.3 requirement.
