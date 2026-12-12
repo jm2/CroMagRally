@@ -381,7 +381,9 @@ static void Boot(int argc, char **argv) {
   LoadPrefs();
   SDL_Log("Boot: Prefs loaded");
 
+#if !defined(CMR_IOS_ANGLE)
 retryVideo:
+#endif
   // Initialize SDL video subsystem
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     SDL_Log("Boot: SDL_Init(VIDEO) failed: %s", SDL_GetError());

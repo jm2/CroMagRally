@@ -59,7 +59,8 @@ else
     RESOLVED_ANGLE_DIR="$(pwd)/${ANGLE_CACHE_BASE}/angle-ios"
     ANGLE_MARKER="${ANGLE_CACHE_BASE}/.sha256"
 
-    if [ ! -d "$RESOLVED_ANGLE_DIR/libEGL.xcframework" ] \
+    if [ ! -f "$RESOLVED_ANGLE_DIR/include/EGL/egl.h" ] \
+        || [ ! -d "$RESOLVED_ANGLE_DIR/libEGL.xcframework" ] \
         || [ ! -d "$RESOLVED_ANGLE_DIR/libGLESv2.xcframework" ] \
         || [ ! -f "$ANGLE_MARKER" ] \
         || [ "$(cat "$ANGLE_MARKER")" != "$ANGLE_IOS_SHA256" ]; then
@@ -69,7 +70,7 @@ else
         rm -rf "$ANGLE_CACHE_BASE"
         mkdir -p "$ANGLE_CACHE_BASE"
         TMP_ARCHIVE="${ANGLE_CACHE_BASE}/${ARCHIVE_NAME}.tmp"
-        curl -fsSL "$DOWNLOAD_URL" -o "$TMP_ARCHIVE"
+        curl -fsSL --retry 3 --retry-delay 2 "$DOWNLOAD_URL" -o "$TMP_ARCHIVE"
 
         ACTUAL_SHA256="$(shasum -a 256 "$TMP_ARCHIVE" | awk '{print $1}')"
         if [ "$ACTUAL_SHA256" != "$ANGLE_IOS_SHA256" ]; then

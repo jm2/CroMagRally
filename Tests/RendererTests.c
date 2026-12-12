@@ -260,6 +260,14 @@ static void TestAchievedRefreshRate(void) {
   // ProMotion 120 Hz device granted 80 Hz
   CHECK(OGL_SelectAchievedRefreshRate(120, 80, 80) == 80);
 
+  // Closely-spaced 72 / 75 / 80 Hz tiers snap to the nearest tier and never promote upward
+  CHECK(OGL_SelectAchievedRefreshRate(75, 75, 75) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(75, 74, 74) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(80, 78, 78) == 80);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 75) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 72) == 72);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 69) == 60);
+
   // Standard 60 Hz panel never reports above panel max
   CHECK(OGL_SelectAchievedRefreshRate(60, 120, 120) == 60);
   CHECK(OGL_SelectAchievedRefreshRate(60, 60, 60) == 60);

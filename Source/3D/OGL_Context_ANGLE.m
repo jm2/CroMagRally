@@ -26,7 +26,6 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
-#include <sys/time.h>
 
 #include "ogl_context_ios_angle.h"
 #include "ogl_renderer_math.h"
@@ -126,7 +125,7 @@ static int ComputeMedianInt(const int *values, int count) {
                                                       selector:@selector(onDisplayLink:)];
     if (@available(iOS 15.0, *)) {
       float maxFps = (float)_maxScreenHz;
-      float minFps = maxFps > 60.0f ? 80.0f : maxFps;
+      float minFps = maxFps > 60.0f ? fminf(80.0f, maxFps) : maxFps;
       link.preferredFrameRateRange = CAFrameRateRangeMake(minFps, maxFps, maxFps);
     } else {
       link.preferredFramesPerSecond = _maxScreenHz;
@@ -237,18 +236,16 @@ static int ComputeMedianInt(const int *values, int count) {
   // If a vsync already fired while this frame was being prepared, consume it
   // immediately without stalling an extra refresh interval.
   if (_vsyncTick == _lastConsumedTick) {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    struct timespec ts;
-    ts.tv_sec = tv.tv_sec;
-    ts.tv_nsec = (tv.tv_usec + 50000L) * 1000L; // 50 ms safety timeout
-    if (ts.tv_nsec >= 1000000000L) {
-      ts.tv_sec += ts.tv_nsec / 1000000000L;
-      ts.tv_nsec %= 1000000000L;
-    }
-
+    const uint64_t deadlineNs = SDL_GetTicksNS() + 50000000ULL; // 50 ms safety timeout
     while (_running && !_paused && _vsyncTick == _lastConsumedTick) {
-      int rc = pthread_cond_timedwait(&_cond, &_mutex, &ts);
+      uint64_t nowNs = SDL_GetTicksNS();
+      if (nowNs >= deadlineNs)
+        break;
+      uint64_t remNs = deadlineNs - nowNs;
+      struct timespec rel;
+      rel.tv_sec = (time_t)(remNs / 1000000000ULL);
+      rel.tv_nsec = (long)(remNs % 1000000000ULL);
+      int rc = pthread_cond_timedwait_relative_np(&_cond, &_mutex, &rel);
       if (rc != 0)
         break;
     }
@@ -535,7 +532,8 @@ void OGL_Context_ANGLE_SwapWindow(void) {
   if (gEGLDisplay == EGL_NO_DISPLAY || gEGLSurface == EGL_NO_SURFACE)
     return;
 
-  if (!eglSwapBuffers(gEGLDisplay, gEGLSurface)) {
+  EGLBoolean swapped = eglSwapBuffers(gEGLDisplay, gEGLSurface);
+  if (!swapped) {
     EGLint err = eglGetError();
     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                 "ANGLE: eglSwapBuffers failed (0x%x)", (unsigned)err);
@@ -543,6 +541,11 @@ void OGL_Context_ANGLE_SwapWindow(void) {
 
   if (gSwapInterval > 0 && gPacer && !atomic_load(&gAppBackgrounded)) {
     [gPacer waitForNextVsync];
+  }
+
+  if (!swapped) {
+    gLastSwapNs = 0;
+    return;
   }
 
   // Record achieved swap-to-swap cadence, ignoring long pauses/loads (> 100 ms).
@@ -565,13 +568,14 @@ void OGL_Context_ANGLE_SwapWindow(void) {
 }
 
 void OGL_Context_ANGLE_WillEnterBackground(void) {
-  atomic_store(&gAppBackgrounded, true);
+  bool wasBackgrounded = atomic_exchange(&gAppBackgrounded, true);
   if (gPacer) {
     [gPacer setPaused:YES];
   }
-  // Drain in-flight Metal command buffers synchronously while we are still on
-  // the main thread before iOS suspends background GPU execution.
-  if (gEGLDisplay != EGL_NO_DISPLAY && gEGLContext != EGL_NO_CONTEXT &&
+  // Drain in-flight Metal command buffers synchronously once on the initial
+  // background transition before iOS suspends background GPU execution.
+  if (!wasBackgrounded && gEGLDisplay != EGL_NO_DISPLAY &&
+      gEGLContext != EGL_NO_CONTEXT &&
       eglGetCurrentContext() == gEGLContext) {
     glFinish();
   }
