@@ -109,6 +109,50 @@ static void TestNormalMatrix(void) {
   CHECK_NEAR(n[4], 1.0f, 1e-5f);
   CHECK_NEAR(n[8], 1.0f, 1e-5f);
 
+  // Non-diagonal rotation + nonuniform scale: transformed normal must remain
+  // perpendicular to transformed tangents (catches accidental transpose).
+  OGLMatrix4x4 rx, rz, s;
+  OGLMatrix4x4_SetIdentity(&mv);
+  OGLMatrix4x4_SetRotate_X(&rx, 0.4f);
+  OGLMatrix4x4_SetRotate_Z(&rz, 0.6f);
+  OGLMatrix4x4_SetScale(&s, 2.0f, 0.5f, 4.0f);
+  OGL_Matrix_PostMultiply(&mv, &rx);
+  OGL_Matrix_PostMultiply(&mv, &rz);
+  OGL_Matrix_PostMultiply(&mv, &s);
+  OGL_ComputeNormalMatrix(&mv, n);
+
+  const float n0[3] = {1.0f, 2.0f, 3.0f};
+  const float tangents[2][3] = {
+      {-2.0f, 1.0f, 0.0f}, // dot(n0, t0) == 0
+      {0.0f, -3.0f, 2.0f}, // dot(n0, t1) == 0
+  };
+  // Column-major 3x3 normal transform: nOut = n * n0
+  float nOut[3] = {
+      n[0] * n0[0] + n[3] * n0[1] + n[6] * n0[2],
+      n[1] * n0[0] + n[4] * n0[1] + n[7] * n0[2],
+      n[2] * n0[0] + n[5] * n0[1] + n[8] * n0[2],
+  };
+  float nLenSq = nOut[0] * nOut[0] + nOut[1] * nOut[1] + nOut[2] * nOut[2];
+  CHECK(nLenSq > 1e-3f);
+  for (int ti = 0; ti < 2; ti++) {
+    const float *t = tangents[ti];
+    float tOut[3] = {
+        mv.value[M00] * t[0] + mv.value[M01] * t[1] + mv.value[M02] * t[2],
+        mv.value[M10] * t[0] + mv.value[M11] * t[1] + mv.value[M12] * t[2],
+        mv.value[M20] * t[0] + mv.value[M21] * t[1] + mv.value[M22] * t[2],
+    };
+    float dot = nOut[0] * tOut[0] + nOut[1] * tOut[1] + nOut[2] * tOut[2];
+    CHECK_NEAR(dot, 0.0f, 1e-4f);
+  }
+
+  // Tiny invertible nonuniform scale (det = 6e-15 < 1e-12): must invert
+  // accurately instead of falling back to the forward scale.
+  OGLMatrix4x4_SetScale(&mv, 1e-5f, 2e-5f, 3e-5f);
+  OGL_ComputeNormalMatrix(&mv, n);
+  CHECK(n[0] > 0.0f && n[4] > 0.0f && n[8] > 0.0f);
+  CHECK_NEAR(n[0] / n[4], 2.0f, 1e-4f);
+  CHECK_NEAR(n[0] / n[8], 3.0f, 1e-4f);
+
   // Singular scale (0, 1, 1) -> finite fallback, no NaN
   OGLMatrix4x4_SetScale(&mv, 0.0f, 1.0f, 1.0f);
   OGL_ComputeNormalMatrix(&mv, n);
@@ -215,6 +259,14 @@ static void TestAchievedRefreshRate(void) {
 
   // ProMotion 120 Hz device granted 80 Hz
   CHECK(OGL_SelectAchievedRefreshRate(120, 80, 80) == 80);
+
+  // Closely-spaced 72 / 75 / 80 Hz tiers snap to the nearest tier and never promote upward
+  CHECK(OGL_SelectAchievedRefreshRate(75, 75, 75) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(75, 74, 74) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(80, 78, 78) == 80);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 75) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 72) == 72);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 69) == 60);
 
   // Standard 60 Hz panel never reports above panel max
   CHECK(OGL_SelectAchievedRefreshRate(60, 120, 120) == 60);
