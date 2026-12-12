@@ -260,20 +260,25 @@ static void TestAchievedRefreshRate(void) {
   // ProMotion 120 Hz device granted 80 Hz
   CHECK(OGL_SelectAchievedRefreshRate(120, 80, 80) == 80);
 
-  // Closely-spaced 72 / 75 / 80 Hz tiers snap to the nearest tier and never promote upward
+  // Closely-spaced 72 / 75 / 80 Hz granted cadences snap to the nearest tier
   CHECK(OGL_SelectAchievedRefreshRate(75, 75, 75) == 75);
   CHECK(OGL_SelectAchievedRefreshRate(75, 74, 74) == 75);
   CHECK(OGL_SelectAchievedRefreshRate(80, 78, 78) == 80);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 75) == 75);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 72) == 72);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 69) == 69);
 
-  // Sustained rates outside narrow jitter tolerance track smoothly (no 101->102 cliff)
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 101) == 101);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 102) == 102);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 91) == 90);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 117) == 120);
-  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 116) == 116);
+  // Sustained rates below the ~7% jitter band floor to an even divisor of the
+  // granted cadence (120 -> 60 -> 40 -> 30; 80 -> 40; 60 -> 30) so lockstep
+  // peers present evenly without irregular 1/2-refresh judder.
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 116) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 112) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 102) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 101) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 75) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 72) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 69) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 48) == 40);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 35) == 30);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 80, 50) == 40);
+  CHECK(OGL_SelectAchievedRefreshRate(60, 60, 40) == 30);
 
   // Standard 60 Hz panel never reports above panel max
   CHECK(OGL_SelectAchievedRefreshRate(60, 120, 120) == 60);

@@ -594,6 +594,9 @@ void OGL_Boot(void) {
 //
 // Returns the refresh rate in Hz (e.g., 60, 120, 144).
 // Defaults to 60 if it fails to detect.
+// Note: Netplay lobby call sites (SetupNetworkHosting / PlayerBroadcastVehicleType)
+// sample this while in menus, before pinning target FPS for a race; on iOS ANGLE
+// the swap-rate window reflects the OS-granted cadence and menu presentation rate.
 //
 
 int OGL_GetMonitorRefreshRate(void) {
@@ -615,6 +618,14 @@ int OGL_GetMonitorRefreshRate(void) {
     return 60;
 
   return (int)roundf(mode->refresh_rate);
+#endif
+}
+
+void OGL_SetTargetFrameRate(int hz) {
+#if defined(CMR_IOS_ANGLE)
+  OGL_Context_ANGLE_SetTargetFrameRate(hz);
+#else
+  (void)hz;
 #endif
 }
 

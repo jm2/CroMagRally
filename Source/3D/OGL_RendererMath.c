@@ -262,21 +262,21 @@ static int SnapNearStandardRefreshTier(int hz) {
   return bestTier;
 }
 
-static int SnapSustainedRate(int measuredHz) {
-  static const int kStandardTiers[] = {30, 40, 48, 60, 72, 75, 80, 90, 120, 144, 165, 240};
-  const int numTiers = (int)(sizeof(kStandardTiers) / sizeof(kStandardTiers[0]));
-  int bestTier = measuredHz;
-  int bestDiff = 3; // snap only within <= 2 Hz (smaller than 72/75 gap)
-  for (int i = 0; i < numTiers; i++) {
-    int diff = measuredHz - kStandardTiers[i];
-    if (diff < 0)
-      diff = -diff;
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      bestTier = kStandardTiers[i];
-    }
+static int FloorToDivisorCadence(int grantedHz, int measuredHz) {
+  // Floor to the highest integer divisor of grantedHz (d >= 2, e.g.
+  // 120 -> 60 -> 40 -> 30; 60 -> 30; 80 -> 40; 90 -> 45 -> 30) that the
+  // device sustains within a 5% measurement jitter margin, so every peer on
+  // grantedHz (and 60 Hz peers when grantedHz == 120) presents evenly.
+  for (int d = 2; d <= 8; d++) {
+    if (grantedHz % d != 0)
+      continue;
+    int candidate = grantedHz / d;
+    if (candidate < 30)
+      break;
+    if (measuredHz * 100 >= candidate * 95)
+      return candidate;
   }
-  return bestTier;
+  return 30;
 }
 
 int OGL_SelectAchievedRefreshRate(int displayMaxHz, int displayLinkHz,
@@ -294,14 +294,15 @@ int OGL_SelectAchievedRefreshRate(int displayMaxHz, int displayLinkHz,
       effectiveHz = snappedMax;
   }
 
-  // Keep a narrow jitter tolerance (<= 3 Hz) around the OS-granted cadence so
-  // steady 117-120 Hz swaps still report 120 Hz. Outside that band, report the
-  // sustained achieved rate (snapping only within <= 2 Hz of a standard tier)
-  // to avoid abrupt rate cliffs between e.g. 101 and 102 FPS.
-  if (measuredSwapHz > 0 && measuredSwapHz + 3 < effectiveHz) {
-    int sustained = SnapSustainedRate(measuredSwapHz);
-    if (sustained < effectiveHz)
-      effectiveHz = sustained;
+  // Allow a percentage jitter band (~7%) below the OS-granted cadence so minor
+  // swap-timing noise around 113-120 Hz stays at 120 Hz without flipping. When
+  // sustained presentation falls below that band, floor to an integer divisor
+  // of effectiveHz (e.g. 120 -> 60 -> 40 -> 30) so the lockstep netplay clock
+  // can be presented evenly on panels without irregular 1/2-refresh judder.
+  if (measuredSwapHz > 0 && measuredSwapHz * 100 < effectiveHz * 93) {
+    int floored = FloorToDivisorCadence(effectiveHz, measuredSwapHz);
+    if (floored < effectiveHz)
+      effectiveHz = floored;
   }
 
   return effectiveHz > 0 ? effectiveHz : 60;

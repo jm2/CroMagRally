@@ -43,6 +43,7 @@
   BOOL _running;
   BOOL _paused;
   int _maxScreenHz;
+  int _targetHz;
   int _dlSamples[DISPLAYLINK_HISTORY_COUNT];
   int _dlSampleIndex;
   int _dlSampleCount;
@@ -56,6 +57,7 @@
 - (void)start;
 - (void)stop;
 - (void)setPaused:(BOOL)paused;
+- (void)setTargetHz:(int)hz;
 - (void)invalidateCadence;
 - (void)waitForNextVsync;
 - (int)grantedDisplayHz;
@@ -91,6 +93,7 @@ static int ComputeMedianInt(const int *values, int count) {
     _running = NO;
     _paused = NO;
     _maxScreenHz = maxHz > 0 ? maxHz : 60;
+    _targetHz = 0;
     _dlSampleIndex = 0;
     _dlSampleCount = 0;
     atomic_init(&_cadenceEpoch, 0);
@@ -124,10 +127,18 @@ static int ComputeMedianInt(const int *values, int count) {
   [self.pacingThread start];
 }
 
-- (void)pacingThreadMain {
-  @autoreleasepool {
-    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self
-                                                      selector:@selector(onDisplayLink:)];
+- (void)applyFrameRateRangeToLink:(CADisplayLink *)link targetHz:(int)targetHz {
+  if (!link)
+    return;
+  if (targetHz > 0) {
+    int clamped = targetHz > _maxScreenHz ? _maxScreenHz : targetHz;
+    if (@available(iOS 15.0, *)) {
+      float fps = (float)clamped;
+      link.preferredFrameRateRange = CAFrameRateRangeMake(fps, fps, fps);
+    } else {
+      link.preferredFramesPerSecond = clamped;
+    }
+  } else {
     if (@available(iOS 15.0, *)) {
       float maxFps = (float)_maxScreenHz;
       float minFps = maxFps > 60.0f ? fminf(80.0f, maxFps) : maxFps;
@@ -135,15 +146,26 @@ static int ComputeMedianInt(const int *values, int count) {
     } else {
       link.preferredFramesPerSecond = _maxScreenHz;
     }
+  }
+}
+
+- (void)pacingThreadMain {
+  @autoreleasepool {
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self
+                                                      selector:@selector(onDisplayLink:)];
+
+    pthread_mutex_lock(&_mutex);
+    int initialTargetHz = _targetHz;
+    BOOL initialPaused = _paused;
+    BOOL keepRunning = _running;
+    self.displayLink = link;
+    pthread_mutex_unlock(&_mutex);
+
+    [self applyFrameRateRangeToLink:link targetHz:initialTargetHz];
+    link.paused = initialPaused;
 
     NSRunLoop *runLoop = [NSRunLoop currentRunLoop];
     [link addToRunLoop:runLoop forMode:NSRunLoopCommonModes];
-
-    pthread_mutex_lock(&_mutex);
-    self.displayLink = link;
-    link.paused = _paused;
-    BOOL keepRunning = _running;
-    pthread_mutex_unlock(&_mutex);
 
     while (keepRunning) {
       @autoreleasepool {
@@ -197,6 +219,30 @@ static int ComputeMedianInt(const int *values, int count) {
 
 - (void)applyPausedOnPacingThread:(NSNumber *)pausedNum {
   self.displayLink.paused = [pausedNum boolValue];
+}
+
+- (void)applyTargetHzOnPacingThread:(NSNumber *)targetNum {
+  [self applyFrameRateRangeToLink:self.displayLink targetHz:[targetNum intValue]];
+}
+
+- (void)setTargetHz:(int)hz {
+  int clamped = hz > 0 ? (hz > _maxScreenHz ? _maxScreenHz : hz) : 0;
+  pthread_mutex_lock(&_mutex);
+  BOOL changed = (_targetHz != clamped);
+  _targetHz = clamped;
+  NSThread *thread = self.pacingThread;
+  pthread_mutex_unlock(&_mutex);
+
+  if (!changed)
+    return;
+
+  [self invalidateCadence];
+  if (thread && !thread.isFinished) {
+    [self performSelector:@selector(applyTargetHzOnPacingThread:)
+                 onThread:thread
+               withObject:@(clamped)
+            waitUntilDone:NO];
+  }
 }
 
 - (void)setPaused:(BOOL)paused {
@@ -291,6 +337,7 @@ static CMRDisplayLinkPacer *gPacer = nil;
 static atomic_bool gAppBackgrounded = false;
 static int gSwapInterval = 1;
 static int gMaxScreenHz = 60;
+static int gCurrentTargetHz = 0;
 
 // Achieved swap-rate rolling timestamp window (populated on the render thread).
 static uint64_t gSwapTimestampsNs[SWAP_WINDOW_CAPACITY];
@@ -371,6 +418,7 @@ bool OGL_Context_ANGLE_Create(SDL_Window *window, int *inOutAntialiasingLevel) {
   OGL_Context_ANGLE_Destroy();
 
   gAngleWindow = window;
+  gCurrentTargetHz = 0;
   atomic_store(&gAppBackgrounded, false);
   unsigned int epoch = atomic_fetch_add(&gSwapCadenceEpoch, 1) + 1;
   gSwapObservedEpoch = epoch;
@@ -541,6 +589,7 @@ void OGL_Context_ANGLE_Destroy(void) {
   }
 
   gAngleWindow = NULL;
+  gCurrentTargetHz = 0;
   atomic_store(&gAppBackgrounded, false);
 }
 
@@ -654,6 +703,18 @@ void OGL_Context_ANGLE_DidEnterForeground(void) {
 
 bool OGL_Context_ANGLE_IsBackgrounded(void) {
   return atomic_load(&gAppBackgrounded);
+}
+
+void OGL_Context_ANGLE_SetTargetFrameRate(int hz) {
+  int normalized = hz > 0 ? hz : 0;
+  if (normalized == gCurrentTargetHz)
+    return;
+  gCurrentTargetHz = normalized;
+  atomic_fetch_add(&gSwapCadenceEpoch, 1);
+  atomic_store(&gMeasuredSwapHz, 0);
+  if (gPacer) {
+    [gPacer setTargetHz:normalized];
+  }
 }
 
 int OGL_Context_ANGLE_GetRefreshRate(void) {
