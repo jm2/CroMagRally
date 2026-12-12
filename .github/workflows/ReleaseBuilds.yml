@@ -337,10 +337,31 @@ jobs:
             fi
           done
 
-      - name: Build native libs, assets, and release APK
+      - name: Build native libs (arm64-v8a + x86_64), assets, and release APK
         env:
+          ABIS: arm64-v8a x86_64
           GRADLE_TASK: assembleRelease
         run: ./build_android.sh
+
+      - name: Verify dual-ABI (arm64-v8a + x86_64) APK native libraries
+        run: |
+          set -euo pipefail
+          unsigned=AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
+          test -f "$unsigned"
+          python3 - "$unsigned" << 'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              so_entries = sorted(n for n in zf.namelist() if n.startswith("lib/") and n.endswith(".so"))
+          expected = [
+              "lib/arm64-v8a/libSDL3.so",
+              "lib/arm64-v8a/libmain.so",
+              "lib/x86_64/libSDL3.so",
+              "lib/x86_64/libmain.so",
+          ]
+          if so_entries != expected:
+              raise SystemExit(f"Expected dual-ABI libs {expected}, got {so_entries}")
+          print(f"Verified dual-ABI APK native libs: {so_entries}")
+          PY
 
       - name: Sign and verify release APK
         if: ${{ github.event_name == 'push' }}

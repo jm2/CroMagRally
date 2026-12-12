@@ -136,7 +136,9 @@ endif()
 # Directory-scoped, so it propagates to the SDL subdirectory added below; a harmless
 # no-op for the static libs.
 if(ANDROID)
-	add_link_options("-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+	# Strip dead sections in both libCroMagRally.so and from-source libSDL3.so.
+	add_compile_options(-ffunction-sections -fdata-sections)
+	add_link_options("-Wl,--gc-sections" "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 endif()
 
 #------------------------------------------------------------------------------
@@ -165,6 +167,30 @@ else()
 		set(SDL_SHARED ON CACHE BOOL "" FORCE)
 	endif()
 
+	if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		# Trim unused SDL3 subsystems on mobile to reduce compile time and binary size.
+		# Desktop keeps offscreen/dummy drivers for headless CI smoke tests.
+		set(SDL_GPU OFF CACHE BOOL "" FORCE)
+		set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+		set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
+		set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+		set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+		set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+		set(SDL_TRAY OFF CACHE BOOL "" FORCE)
+		set(SDL_POWER OFF CACHE BOOL "" FORCE)
+		set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
+		set(SDL_VIRTUAL_JOYSTICK OFF CACHE BOOL "" FORCE)
+		set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+		set(SDL_DUMMYAUDIO OFF CACHE BOOL "" FORCE)
+		set(SDL_DUMMYVIDEO OFF CACHE BOOL "" FORCE)
+		set(SDL_OFFSCREEN OFF CACHE BOOL "" FORCE)
+	endif()
+
+	if(ANDROID)
+		# AndroidBuild/ compiles the app-local SDL Java glue via Gradle; skip CMake's SDL3.jar.
+		set(SDL_ANDROID_JAR OFF CACHE BOOL "" FORCE)
+	endif()
+
 	if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 		if(CMR_USE_IOS_ANGLE)
 			# Prevent SDL3 from transitively linking Apple's OpenGLES.framework, which
@@ -175,8 +201,24 @@ else()
 		endif()
 	endif()
 
+	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		# tvOS renders with Apple OpenGLES 3.0 directly, not Metal.
+		set(SDL_METAL OFF CACHE BOOL "" FORCE)
+	endif()
+
 	message("Building SDL3 from source: " ${CMR_SDL_SOURCE_DIR})
 	add_subdirectory("${CMR_SDL_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/extern/SDL3" EXCLUDE_FROM_ALL)
+
+	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		# SDL3's dep_option(SDL_OPENGLES ... "NOT TVOS") forces SDL_OPENGLES=OFF on
+		# tvOS even when requested, leaving UIKit's EAGL OpenGL ES 2/3 backend unbuilt.
+		# Re-enable SDL_VIDEO_OPENGL_ES2 so UIKit_GL_CreateContext works on Apple TV.
+		foreach(_sdl_target SDL3-static SDL3-shared)
+			if(TARGET ${_sdl_target})
+				target_compile_definitions(${_sdl_target} PRIVATE SDL_VIDEO_OPENGL_ES2=1)
+			endif()
+		endforeach()
+	endif()
 
 	# SDL compiles every platform's backends; on Apple most of them preprocess to
 	# empty objects, and libtool warns about each one.
@@ -240,8 +282,10 @@ if(WIN32)
 	configure_file(${CMAKE_SOURCE_DIR}/packaging/win32.rc.in ${GAME_WINDOWS_RESOURCE} @ONLY)
 	list(APPEND GAME_SOURCES ${GAME_WINDOWS_RESOURCE})
 elseif(APPLE)
-	list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns)
-	set_source_files_properties(${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns)
+		set_source_files_properties(${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+	endif()
 	if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMR_USE_IOS_ANGLE)
 		if(NOT CMR_ANGLE_IOS_DIR)
 			message(FATAL_ERROR "CMR_USE_IOS_ANGLE=ON requires CMR_ANGLE_IOS_DIR pointing to an extracted angle-ios release (run ./build_ios.sh or pass -DCMR_ANGLE_IOS_DIR=...).")
@@ -391,13 +435,12 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STRE
 	target_link_libraries(${GAME_TARGET} PRIVATE "-framework Foundation" "-framework IOKit" "-framework SystemConfiguration")
 endif()
 
-# iOS-specific frameworks and libraries
+# iOS-specific frameworks and libraries (SDL3-static links its own Apple frameworks)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 	target_link_libraries(${GAME_TARGET} PRIVATE
 		"-framework Foundation"
 		"-framework UIKit"
 		"-framework QuartzCore"
-		"-framework CoreMotion"
 		"-framework GameController"
 		"-framework AudioToolbox"
 		"-framework AVFoundation"
@@ -443,18 +486,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		"-framework UIKit"
 		"-framework OpenGLES"
 		"-framework QuartzCore"
-
 		"-framework GameController"
 		"-framework AudioToolbox"
 		"-framework AVFoundation"
 		"-framework CoreAudio"
 		"-framework CoreGraphics"
-		"-framework Metal"
 	)
 endif()
 
 if(ANDROID)
-	target_link_libraries(${GAME_TARGET} PRIVATE log android OpenSLES GLESv3 dl)
+	# libSDL3.so links OpenSLES and dl directly; libCroMagRally.so only needs log, android, and GLESv3.
+	target_link_libraries(${GAME_TARGET} PRIVATE log android GLESv3)
 endif()
 
 #------------------------------------------------------------------------------
@@ -548,6 +590,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${GAME_IDENTIFIER}
 		XCODE_ATTRIBUTE_MARKETING_VERSION ${GAME_VERSION}
 		XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION ${APPLE_BUILD_NUMBER}
+		XCODE_ATTRIBUTE_DEAD_CODE_STRIPPING "YES"
+		XCODE_ATTRIBUTE_DEPLOYMENT_POSTPROCESSING[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_STYLE[variant=Release] "all"
+		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf"
 	)
 	if(CMR_USE_IOS_ANGLE AND CMAKE_GENERATOR STREQUAL "Xcode")
 		set_target_properties(${GAME_TARGET} PROPERTIES
@@ -577,15 +624,24 @@ endif()
 
 # tvOS-specific bundle properties
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+	set(_cmr_tvos_deployment_target "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+	if(NOT _cmr_tvos_deployment_target)
+		set(_cmr_tvos_deployment_target "13.0")
+	endif()
 	set_target_properties(${GAME_TARGET} PROPERTIES
 		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/tvOSBuild/CroMagRally/Info.plist"
 		XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "3"	# Apple TV
-		XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "13.0"
+		XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "${_cmr_tvos_deployment_target}"
 		XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "App Icon & Top Shelf Image"
 		XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchStoryboardName "LaunchScreen"
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${GAME_IDENTIFIER}
 		XCODE_ATTRIBUTE_MARKETING_VERSION ${GAME_VERSION}
 		XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION ${APPLE_BUILD_NUMBER}
+		XCODE_ATTRIBUTE_DEAD_CODE_STRIPPING "YES"
+		XCODE_ATTRIBUTE_DEPLOYMENT_POSTPROCESSING[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_STYLE[variant=Release] "all"
+		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf"
 	)
 	
 	# Add tvOS resources to bundle

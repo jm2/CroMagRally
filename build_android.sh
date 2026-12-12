@@ -166,6 +166,7 @@ build_abi() {
         "-DBUILD_SDL_FROM_SOURCE=ON" \
         "-DSDL_SHARED=ON" \
         "-DSDL_STATIC=OFF" \
+        "-DBUILD_TESTING=OFF" \
         "-DCMAKE_BUILD_TYPE=Release"
 
     cmake "-DBUILD_DIR=$ROOT_DIR/$build_dir" "-DNDK_DIR=$ANDROID_NDK_HOME" \
