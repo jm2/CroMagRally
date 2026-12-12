@@ -1461,11 +1461,7 @@ short				numPanes;
 	OGL_NewViewDef(&viewDef);
 
 	viewDef.camera.hither 			= 50;
-#if defined(__ANDROID__)
-	viewDef.camera.yon 				= (SUPERTILE_ACTIVE_RANGE * SUPERTILE_SIZE * TERRAIN_POLYGON_SIZE) * 4;
-#else
 	viewDef.camera.yon 				= (SUPERTILE_ACTIVE_RANGE * SUPERTILE_SIZE * TERRAIN_POLYGON_SIZE);
-#endif
 	viewDef.camera.fov 				= GAME_FOV;
 
 	viewDef.view.clearColor.r 		= 0;
@@ -1479,7 +1475,6 @@ short				numPanes;
 	viewDef.styles.useFog			= false;
 	viewDef.styles.fogStart			= viewDef.camera.yon * .1f;
 	viewDef.styles.fogEnd			= viewDef.camera.yon;
-// REMOVING INCORRECT DEFINITION IF FOUND
 
 
 			/* SET LIGHTS */

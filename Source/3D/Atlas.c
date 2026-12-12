@@ -749,17 +749,15 @@ OGLRect TextMesh_GetExtents(ObjNode* textNode)
 static void DrawExtents(OGLRect extents, float z)
 {
 	OGL_PushState();								// keep state
-//	SetInfobarSpriteState(true);
-	glDisable(GL_TEXTURE_2D);
+	OGL_SetTexturing(false);
 
-	glColor4f(1,1,1,1);
-	glBegin(GL_LINE_LOOP);
-	glVertex3f(extents.left,		extents.top,	z);
-	glVertex3f(extents.right,		extents.top,	z);
-	glColor4f(0,.5,1,1);
-	glVertex3f(extents.right,		extents.bottom,	z);
-	glVertex3f(extents.left,		extents.bottom,	z);
-	glEnd();
+	const OGLImmediateVertex verts[4] = {
+		{ extents.left,  extents.top,    z, 0, 0, 1, 1,   1, 1 },
+		{ extents.right, extents.top,    z, 0, 0, 1, 1,   1, 1 },
+		{ extents.right, extents.bottom, z, 0, 0, 0, 0.5f, 1, 1 },
+		{ extents.left,  extents.bottom, z, 0, 0, 0, 0.5f, 1, 1 },
+	};
+	OGL_DrawLines(verts, 4, GL_LINE_LOOP, true);
 
 	OGL_PopState();
 }
@@ -768,23 +766,8 @@ void TextMesh_DrawExtents(ObjNode* textNode)
 {
 	GAME_ASSERT(textNode->Genre == TEXTMESH_GENRE);
 
-	OGL_PushState();								// keep state
-//	SetInfobarSpriteState(true);
-	glDisable(GL_TEXTURE_2D);
-
 	OGLRect extents = TextMesh_GetExtents(textNode);
-	float z = textNode->Coord.z;
-
-	glColor4f(1,1,1,1);
-	glBegin(GL_LINE_LOOP);
-	glVertex3f(extents.left,		extents.top,	z);
-	glVertex3f(extents.right,		extents.top,	z);
-	glColor4f(0,.5,1,1);
-	glVertex3f(extents.right,		extents.bottom,	z);
-	glVertex3f(extents.left,		extents.bottom,	z);
-	glEnd();
-
-	OGL_PopState();
+	DrawExtents(extents, textNode->Coord.z);
 }
 
 void Atlas_ImmediateDraw(int groupNum, const char* text, uint32_t flags)
@@ -802,8 +785,6 @@ void Atlas_ImmediateDraw(int groupNum, const char* text, uint32_t flags)
 	GAME_ASSERT_MESSAGE(metrics.numQuads < MAX_IMMEDIATEMODE_QUADS,
 						"Can't draw this many quads in immediate mode!");
 
-	PrepVertices(font, text, flags, &metrics, gImmediateModePoints, gImmediateModeUVs);
-
 			/* DRAW BOUNDING RECT */
 
 	if (gDebugMode >= 2)
@@ -812,23 +793,34 @@ void Atlas_ImmediateDraw(int groupNum, const char* text, uint32_t flags)
 		DrawExtents(extents, 0);
 	}
 
+	if (metrics.numQuads <= 0)
+		return;
+
+	PrepVertices(font, text, flags, &metrics, gImmediateModePoints, gImmediateModeUVs);
+
 			/* ACTIVATE THE MATERIAL */
 
 	MO_DrawMaterial(font->material);
 
 			/* DRAW IT */
 
-	glBegin(GL_QUADS);
+	static OGLImmediateVertex sQuadVerts[4 * MAX_IMMEDIATEMODE_QUADS];
 	const OGLPoint3D* pt = gImmediateModePoints;
 	const OGLTextureCoord* uv = gImmediateModeUVs;
-	for (int p = 0; p < 4*metrics.numQuads; p += 4)
+	int numVerts = 4 * metrics.numQuads;
+	for (int p = 0; p < numVerts; p++)
 	{
-		glTexCoord2f(uv[p+0].u, uv[p+0].v);	glVertex3f(pt[p+0].x, pt[p+0].y, 0);
-		glTexCoord2f(uv[p+1].u, uv[p+1].v);	glVertex3f(pt[p+1].x, pt[p+1].y, 0);
-		glTexCoord2f(uv[p+2].u, uv[p+2].v);	glVertex3f(pt[p+2].x, pt[p+2].y, 0);
-		glTexCoord2f(uv[p+3].u, uv[p+3].v);	glVertex3f(pt[p+3].x, pt[p+3].y, 0);
+		sQuadVerts[p].x = pt[p].x;
+		sQuadVerts[p].y = pt[p].y;
+		sQuadVerts[p].z = 0.0f;
+		sQuadVerts[p].u = uv[p].u;
+		sQuadVerts[p].v = uv[p].v;
+		sQuadVerts[p].r = 1.0f;
+		sQuadVerts[p].g = 1.0f;
+		sQuadVerts[p].b = 1.0f;
+		sQuadVerts[p].a = 1.0f;
 	}
-	glEnd();
+	OGL_DrawQuads(sQuadVerts, metrics.numQuads, false);
 	gPolysThisFrame += 2*metrics.numQuads;						// 2 tris drawn per quad
 
 }
@@ -851,17 +843,17 @@ void Atlas_DrawString2(
 		OGL_SetProjection(kProjectionType2DOrthoCentered);
 
 	OGL_DisableLighting();
-	glDisable(GL_CULL_FACE);
-	glDisable(GL_DEPTH_TEST);
+	OGL_SetCullFace(false);
+	OGL_SetDepthTest(false);
 
 	if (flags & kTextMeshGlow)
-		glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+		OGL_SetBlendFunc(GL_SRC_ALPHA, GL_ONE);
 
-	glTranslatef(x,y,0);
-	glScalef(scaleX, scaleY, 1);					// Assume ortho projection
+	OGL_Matrix_Translate(x, y, 0);
+	OGL_Matrix_Scale(scaleX, scaleY, 1);			// Assume ortho projection
 
 	if (rot != 0.0f)
-		glRotatef(OGLMath_RadiansToDegrees(rot), 0, 0, 1);											// remember:  rotation is in degrees, not radians!
+		OGL_Matrix_RotateZ(OGLMath_RadiansToDegrees(rot));	// remember: rotation is in degrees, not radians!
 
 	Atlas_ImmediateDraw(groupNum, text, flags);
 

@@ -601,8 +601,8 @@ OGLBoundingBox	bbox;
 
 	OGL_PushState();
 
-	glEnable(GL_BLEND);
-	glColor4f(1,1,1,1);										// full white & alpha to start with
+	OGL_SetBlend(true);
+	OGL_SetColor(1,1,1,1);										// full white & alpha to start with
 
 	camCoords = &gGameView->cameraPlacement[gCurrentSplitScreenPane].cameraLocation;
 
@@ -721,7 +721,7 @@ OGLBoundingBox	bbox;
 			{
 					/* DRAW IT */
 
-				glBlendFunc(gParticleGroups[g]->srcBlend, gParticleGroups[g]->dstBlend);		// set blending mode
+				OGL_SetBlendFunc(gParticleGroups[g]->srcBlend, gParticleGroups[g]->dstBlend);		// set blending mode
 				MO_DrawObject(gParticleGroups[g]->geometryObj);									// draw geometry
 			}
 		}
@@ -729,7 +729,7 @@ OGLBoundingBox	bbox;
 
 			/* RESTORE MODES */
 
-	glColor4f(1,1,1,1);										// reset this
+	OGL_SetColor(1,1,1,1);										// reset this
 	OGL_PopState();
 
 }

@@ -527,12 +527,12 @@ void DrawObjects(void) {
 
     if (statusBits & STATUS_BIT_KEEPBACKFACES) {
       if (!noCullFaces) {
-        glDisable(GL_CULL_FACE);
+        OGL_SetCullFace(false);
         noCullFaces = true;
       }
     } else if (noCullFaces) {
       noCullFaces = false;
-      glEnable(GL_CULL_FACE);
+      OGL_SetCullFace(true);
     }
 
     /*********************/
@@ -549,41 +549,18 @@ void DrawObjects(void) {
       OGL_EnableLighting();
     }
 
-#if 0
- 			/****************/
-			/* CHECK NO FOG */
-			/****************/
-
-		if (setupInfo->useFog)
-		{
-			if (statusBits & STATUS_BIT_NOFOG)
-			{
-				if (!noFog)
-				{
-					glDisable(GL_FOG);
-					noFog = true;
-				}
-			}
-			else
-			if (noFog)
-			{
-				noFog = false;
-				glEnable(GL_FOG);
-			}
-		}
-#endif
     /********************/
     /* CHECK GLOW BLEND */
     /********************/
 
     if (statusBits & STATUS_BIT_GLOW) {
       if (!glow) {
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        OGL_SetBlendFunc(GL_SRC_ALPHA, GL_ONE);
         glow = true;
       }
     } else if (glow) {
       glow = false;
-      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+      OGL_SetBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
 
     /**********************/
@@ -608,11 +585,11 @@ void DrawObjects(void) {
 
     if (statusBits & STATUS_BIT_NOZWRITES) {
       if (!noZWrites) {
-        glDepthMask(GL_FALSE);
+        OGL_SetDepthMask(false);
         noZWrites = true;
       }
     } else if (noZWrites) {
-      glDepthMask(GL_TRUE);
+      OGL_SetDepthMask(true);
       noZWrites = false;
     }
 
@@ -622,12 +599,12 @@ void DrawObjects(void) {
 
     if (statusBits & STATUS_BIT_NOZBUFFER) {
       if (!noZBuffer) {
-        glDisable(GL_DEPTH_TEST);
+        OGL_SetDepthTest(false);
         noZBuffer = true;
       }
     } else if (noZBuffer) {
       noZBuffer = false;
-      glEnable(GL_DEPTH_TEST);
+      OGL_SetDepthTest(true);
     }
 
 #if DO_EDGE_ALPHA_CLIPPING
@@ -637,30 +614,15 @@ void DrawObjects(void) {
 
     if ((statusBits & STATUS_BIT_CLIPALPHA) && (gGlobalTransparency == 1.0f)) {
       if (!clipAlpha) {
-        glAlphaFunc(
-            GL_EQUAL,
-            1); // draw any pixel who's Alpha == 1, skip semi-transparent pixels
+        OGL_SetAlphaTestMode(
+            kOGLAlphaTest_EqualOne); // draw any pixel whose Alpha == 1, skip
+                                     // semi-transparent pixels
         clipAlpha = true;
       }
     } else if (clipAlpha) {
       clipAlpha = false;
-      glAlphaFunc(GL_NOTEQUAL, 0); // draw any pixel who's Alpha != 0
-    }
-#endif
-
-#if ALLOW_GL_CLIP_HINTS
-    /******************/
-    /* CHECK CLIPTEST */
-    /******************/
-
-    if (statusBits & STATUS_BIT_NOCLIPTEST) {
-      if (!noClipTest) {
-        glHint(GL_CLIP_VOLUME_CLIPPING_HINT_EXT, GL_FASTEST);
-        noClipTest = true;
-      }
-    } else if (noClipTest) {
-      noClipTest = false;
-      glHint(GL_CLIP_VOLUME_CLIPPING_HINT_EXT, GL_NICEST);
+      OGL_SetAlphaTestMode(
+          kOGLAlphaTest_NotEqualZero); // draw any pixel whose Alpha != 0
     }
 #endif
 
@@ -702,9 +664,9 @@ void DrawObjects(void) {
     if (noLighting ||
         (theNode->Scale.y == 1.0f)) // if scale == 1 or no lighting, then dont
                                     // need to normalize vectors
-      glDisable(GL_NORMALIZE);
+      OGL_SetNormalize(false);
     else
-      glEnable(GL_NORMALIZE);
+      OGL_SetNormalize(true);
 
     switch (theNode->Genre) {
       MOMaterialObject *overrideTexture;
@@ -762,7 +724,7 @@ void DrawObjects(void) {
                         kTextMeshKeepCurrentProjection;
 
       OGL_PushState();
-      glMultMatrixf(theNode->BaseTransformMatrix.value);
+      OGL_Matrix_Mult(&theNode->BaseTransformMatrix);
       Atlas_ImmediateDraw(theNode->Group, text, spriteFlags);
       OGL_PopState();
       break;
@@ -787,27 +749,18 @@ void DrawObjects(void) {
   if (noLighting)
     OGL_EnableLighting();
 
-#if 0
-	if (setupInfo->useFog)
-	{
-		if (noFog)
-			glEnable(GL_FOG);
-	}
-#endif
-
   if (glow)
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    OGL_SetBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
   if (noZBuffer) {
-    glEnable(GL_DEPTH_TEST);
-    //		glDepthMask(GL_TRUE);
+    OGL_SetDepthTest(true);
   }
 
   if (noZWrites)
-    glDepthMask(GL_TRUE);
+    OGL_SetDepthMask(true);
 
   if (noCullFaces)
-    glEnable(GL_CULL_FACE);
+    OGL_SetCullFace(true);
 
   if (texWrap)
     gGlobalMaterialFlags &=
@@ -815,18 +768,13 @@ void DrawObjects(void) {
 
 #if DO_EDGE_ALPHA_CLIPPING
   if (clipAlpha)
-    glAlphaFunc(GL_NOTEQUAL, 0);
-#endif
-
-#if ALLOW_GL_CLIP_HINTS
-  if (noClipTest)
-    glHint(GL_CLIP_VOLUME_CLIPPING_HINT_EXT, GL_NICEST);
+    OGL_SetAlphaTestMode(kOGLAlphaTest_NotEqualZero);
 #endif
 
   gGlobalTransparency = // reset this in case it has changed
       gGlobalColorFilter.r = gGlobalColorFilter.g = gGlobalColorFilter.b = 1.0;
 
-  glEnable(GL_NORMALIZE);
+  OGL_SetNormalize(true);
   if (gDrawingOverlayPane)
     DrawVirtualGamepad();
 }
@@ -840,7 +788,7 @@ static void DrawCollisionBoxes(ObjNode *theNode, Boolean old) {
 
   /* SET LINE MATERIAL */
 
-  glDisable(GL_TEXTURE_2D);
+  OGL_SetTexturing(false);
 
   /* SCAN EACH COLLISION BOX */
 
@@ -868,52 +816,37 @@ static void DrawCollisionBoxes(ObjNode *theNode, Boolean old) {
       back = c[i].back;
     }
 
-    /* DRAW TOP */
+    const OGLImmediateVertex topLoop[4] = {
+        {left, top, back, 0, 0, 1, 0, 0, 1},
+        {left, top, front, 0, 0, 1, 1, 0, 1},
+        {right, top, front, 0, 0, 1, 1, 0, 1},
+        {right, top, back, 0, 0, 1, 0, 0, 1},
+    };
+    OGL_DrawLines(topLoop, 4, GL_LINE_LOOP, true);
 
-    glBegin(GL_LINE_LOOP);
-    glColor3f(1, 0, 0);
-    glVertex3f(left, top, back);
-    glColor3f(1, 1, 0);
-    glVertex3f(left, top, front);
-    glVertex3f(right, top, front);
-    glColor3f(1, 0, 0);
-    glVertex3f(right, top, back);
-    glEnd();
+    const OGLImmediateVertex bottomLoop[4] = {
+        {left, bottom, back, 0, 0, 1, 0, 0, 1},
+        {left, bottom, front, 0, 0, 1, 1, 0, 1},
+        {right, bottom, front, 0, 0, 1, 1, 0, 1},
+        {right, bottom, back, 0, 0, 1, 0, 0, 1},
+    };
+    OGL_DrawLines(bottomLoop, 4, GL_LINE_LOOP, true);
 
-    /* DRAW BOTTOM */
+    const OGLImmediateVertex leftLoop[4] = {
+        {left, top, back, 0, 0, 1, 0, 0, 1},
+        {left, bottom, back, 0, 0, 1, 0, 0, 1},
+        {left, bottom, front, 0, 0, 1, 1, 0, 1},
+        {left, top, front, 0, 0, 1, 1, 0, 1},
+    };
+    OGL_DrawLines(leftLoop, 4, GL_LINE_LOOP, true);
 
-    glBegin(GL_LINE_LOOP);
-    glColor3f(1, 0, 0);
-    glVertex3f(left, bottom, back);
-    glColor3f(1, 1, 0);
-    glVertex3f(left, bottom, front);
-    glVertex3f(right, bottom, front);
-    glColor3f(1, 0, 0);
-    glVertex3f(right, bottom, back);
-    glEnd();
-
-    /* DRAW LEFT */
-
-    glBegin(GL_LINE_LOOP);
-    glColor3f(1, 0, 0);
-    glVertex3f(left, top, back);
-    glColor3f(1, 0, 0);
-    glVertex3f(left, bottom, back);
-    glColor3f(1, 1, 0);
-    glVertex3f(left, bottom, front);
-    glVertex3f(left, top, front);
-    glEnd();
-
-    /* DRAW RIGHT */
-
-    glBegin(GL_LINE_LOOP);
-    glColor3f(1, 0, 0);
-    glVertex3f(right, top, back);
-    glVertex3f(right, bottom, back);
-    glColor3f(1, 1, 0);
-    glVertex3f(right, bottom, front);
-    glVertex3f(right, top, front);
-    glEnd();
+    const OGLImmediateVertex rightLoop[4] = {
+        {right, top, back, 0, 0, 1, 0, 0, 1},
+        {right, bottom, back, 0, 0, 1, 0, 0, 1},
+        {right, bottom, front, 0, 0, 1, 1, 0, 1},
+        {right, top, front, 0, 0, 1, 1, 0, 1},
+    };
+    OGL_DrawLines(rightLoop, 4, GL_LINE_LOOP, true);
   }
 }
 
@@ -924,20 +857,19 @@ static void DrawPathVec(short p) {
 
   /* SET LINE MATERIAL */
 
-  glDisable(GL_TEXTURE_2D);
-  glColor3f(1, 1, 0);
+  OGL_SetTexturing(false);
+  OGL_SetColor(1, 1, 0, 1);
 
   x = gPlayerInfo[p].coord.x;
   y = gPlayerInfo[p].coord.y + 200.0f;
   z = gPlayerInfo[p].coord.z;
 
-  glBegin(GL_LINES);
-  glVertex3f(x, y, z);
-
-  x += gPlayerInfo[p].pathVec.x * 200.0f;
-  z += gPlayerInfo[p].pathVec.y * 200.0f;
-  glVertex3f(x, y, z);
-  glEnd();
+  const OGLImmediateVertex seg[2] = {
+      {x, y, z, 0, 0, 1, 1, 0, 1},
+      {x + gPlayerInfo[p].pathVec.x * 200.0f, y,
+       z + gPlayerInfo[p].pathVec.y * 200.0f, 0, 0, 1, 1, 0, 1},
+  };
+  OGL_DrawLines(seg, 2, GL_LINES, false);
 }
 
 /********************* MOVE STATIC OBJECT **********************/

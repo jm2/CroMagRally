@@ -259,20 +259,24 @@ static const OGLVector3D up = {0,1,0};
 
 void DrawSkidMarks(void)
 {
+enum { kSkidBatchQuads = 64 };
+OGLImmediateVertex batch[kSkidBatchQuads * 4];
 int		i,j,n;
 
 	OGL_PushState();
 
 	OGL_DisableLighting();									// deactivate lighting
-	glDisable(GL_NORMALIZE);								// disable vector normalizing since scale == 1
-	glDisable(GL_CULL_FACE);								// deactivate culling
-	glDepthMask(GL_FALSE);									// no z-writes
-	glDisable(GL_TEXTURE_2D);
-	glEnable(GL_BLEND);
+	OGL_SetNormalize(false);								// disable vector normalizing since scale == 1
+	OGL_SetCullFace(false);									// deactivate culling
+	OGL_SetDepthMask(false);								// no z-writes
+	OGL_SetTexturing(false);
+	OGL_SetBlend(true);
 
 			/******************/
 			/* DRAW EACH SKID */
 			/******************/
+
+	int queuedQuads = 0;
 
 	for (i = 0; i < MAX_SKIDMARKS; i++)
 	{
@@ -280,8 +284,6 @@ int		i,j,n;
 			continue;
 		if (gSkidMarks[i].numSegments < 2)					// takes at least 2 segments to draw something
 			continue;
-
-		glBegin(GL_QUADS);
 
 			/* DRAW EACH SEGMENT */
 
@@ -307,19 +309,25 @@ int		i,j,n;
 			p1 = &gSkidMarks[i].points[j][0];
 			p2 = &gSkidMarks[i].points[j+1][1];
 
-			glColor4f(r1,g1,b1,a1);	glVertex3f(p1->x, p1->y, p1->z);
+			OGLImmediateVertex *v = &batch[queuedQuads * 4];
+			v[0] = (OGLImmediateVertex){ p1->x, p1->y, p1->z, 0, 0, r1, g1, b1, a1 };
 			p1++;
-			glColor4f(r1,g1,b1,a1);	glVertex3f(p1->x, p1->y, p1->z);
+			v[1] = (OGLImmediateVertex){ p1->x, p1->y, p1->z, 0, 0, r1, g1, b1, a1 };
 
-			glColor4f(r2,g2,b2,a2);	glVertex3f(p2->x, p2->y, p2->z);
+			v[2] = (OGLImmediateVertex){ p2->x, p2->y, p2->z, 0, 0, r2, g2, b2, a2 };
 			p2--;
-			glColor4f(r2,g2,b2,a2);	glVertex3f(p2->x, p2->y, p2->z);
+			v[3] = (OGLImmediateVertex){ p2->x, p2->y, p2->z, 0, 0, r2, g2, b2, a2 };
+
+			if (++queuedQuads == kSkidBatchQuads)
+			{
+				OGL_DrawQuads(batch, queuedQuads, true);
+				queuedQuads = 0;
+			}
 		}
-
-		glEnd();
-
 	}
 
+	if (queuedQuads > 0)
+		OGL_DrawQuads(batch, queuedQuads, true);
 
 	OGL_PopState();
 }

@@ -1,5 +1,5 @@
 /****************************/
-/*   OPENGL SUPPORT.C	    */
+/*   OPENGL SUPPORT.C       */
 /*   By Brian Greenstone    */
 /* (c)2001 Pangea Software  */
 /* (c)2022 Iliyas Jorio     */
@@ -10,17 +10,13 @@
 /****************************/
 
 #include "game.h"
+#include "ogl_renderer_math.h"
 #include "pillarbox.h"
 #include "stb_image.h"
-#include <SDL3/SDL_opengl.h>
 #include <math.h>
-
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-#include <gl4esinit.h>
-#endif
+#include <stddef.h>
 
 extern SDL_Window *gSDLWindow;
-// extern	GWorldPtr		gTerrainDebugGWorld;
 
 _Static_assert(sizeof(OGLColorBGRA16) == 2,
                "OGLColorBGRA16 must fit on 2 bytes");
@@ -37,14 +33,89 @@ static void OGL_InitDrawContext(void);
 static void OGL_SetStyles(OGLSetupInputType *setupDefPtr);
 static void OGL_CreateLights(OGLLightDefType *lightDefPtr);
 static void OGL_UpdatePaneDimensions(Byte whichPane);
+static void OGL_InitRendererResources(void);
+static void OGL_DisposeRendererResources(void);
 
 /****************************/
 /*    CONSTANTS             */
 /****************************/
 
 #define STATE_STACK_SIZE 20
-
 #define GAMMA_CORRECTION 1.5
+#define TEX_WRAP_CACHE_SIZE 512
+#define INITIAL_STREAM_VBO_BYTES (4u * 1024u * 1024u)
+#define INITIAL_STREAM_EBO_BYTES (2u * 1024u * 1024u)
+
+enum {
+  kAttribLocation_Position = 0,
+  kAttribLocation_Normal = 1,
+  kAttribLocation_TexCoord = 2,
+  kAttribLocation_Color = 3,
+};
+
+/*********************/
+/*    TYPES          */
+/*********************/
+
+typedef struct {
+  OGLMatrix4x4 modelView;
+  OGLMatrix4x4 projection;
+  float color[4];
+  GLenum blendSrc;
+  GLenum blendDst;
+  OGLAlphaTestMode alphaMode;
+  int projectionType;
+  Boolean lighting;
+  Boolean cullFace;
+  Boolean depthTest;
+  Boolean depthMask;
+  Boolean normalize;
+  Boolean texturing;
+  Boolean blend;
+  Boolean alphaTest;
+} OGLRenderState;
+
+typedef struct {
+  GLuint tex;
+  GLenum wrapS;
+  GLenum wrapT;
+} OGLTexWrapCacheEntry;
+
+typedef struct {
+  GLuint program;
+  GLint uModelView;
+  GLint uProjection;
+  GLint uNormalMatrix;
+  GLint uLighting;
+  GLint uNormalize;
+  GLint uHasNormal;
+  GLint uUseVertexColor;
+  GLint uCurrentColor;
+  GLint uSceneAmbient;
+  GLint uNumLights;
+  GLint uLightDirEye;
+  GLint uLightDiffuse;
+  GLint uTexture;
+  GLint uTextured;
+  GLint uAlphaMode;
+} OGLShaderProgram;
+
+typedef struct {
+  Boolean valid;
+  Boolean cullFace;
+  Boolean depthTest;
+  Boolean depthMask;
+  Boolean blend;
+  GLenum blendSrc;
+  GLenum blendDst;
+  int lighting;
+  int normalize;
+  int hasNormal;
+  int useVertexColor;
+  int textured;
+  int alphaMode;
+  float currentColor[4];
+} OGLAppliedState;
 
 /*********************/
 /*    VARIABLES      */
@@ -52,11 +123,6 @@ static void OGL_UpdatePaneDimensions(Byte whichPane);
 
 SDL_GLContext gAGLContext = nil;
 
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-static Boolean gGL4ESInitialized = false;
-#endif
-
-// OGLMatrix4x4	gViewToFrustumMatrix,gWorldToViewMatrix,gWorldToFrustumMatrix;
 OGLMatrix4x4 gViewToFrustumMatrix, gLocalToViewMatrix, gLocalToFrustumMatrix;
 OGLMatrix4x4 gWorldToWindowMatrix[MAX_VIEWPORTS],
     gFrustumToWindowMatrix[MAX_VIEWPORTS];
@@ -67,21 +133,37 @@ Byte gActiveSplitScreenMode =
     SPLITSCREEN_MODE_NONE; // currently active split mode
 Boolean gDrawingOverlayPane = false;
 
-Boolean gStateStack_Lighting[STATE_STACK_SIZE];
-Boolean gStateStack_CullFace[STATE_STACK_SIZE];
-Boolean gStateStack_DepthTest[STATE_STACK_SIZE];
-Boolean gStateStack_Normalize[STATE_STACK_SIZE];
-Boolean gStateStack_Texture2D[STATE_STACK_SIZE];
-Boolean gStateStack_Blend[STATE_STACK_SIZE];
-Boolean gStateStack_Fog[STATE_STACK_SIZE];
-Boolean gStateStack_AlphaTest[STATE_STACK_SIZE];
-GLboolean gStateStack_DepthMask[STATE_STACK_SIZE];
-GLint gStateStack_BlendDst[STATE_STACK_SIZE];
-GLint gStateStack_BlendSrc[STATE_STACK_SIZE];
-GLfloat gStateStack_Color[STATE_STACK_SIZE][4];
-int gStateStack_ProjectionType[STATE_STACK_SIZE];
-
+static OGLRenderState gState;
+static OGLRenderState gStateStack[STATE_STACK_SIZE];
 int gStateStackIndex = 0;
+
+static OGLAppliedState gApplied;
+static OGLShaderProgram gShader;
+
+static GLuint gStreamVAO = 0;
+static GLuint gStreamVBO = 0;
+static GLuint gStreamEBO = 0;
+static size_t gStreamVBOCapacity = 0;
+static size_t gStreamEBOCapacity = 0;
+static size_t gStreamVBOOffset = 0;
+static size_t gStreamEBOOffset = 0;
+static Boolean gAttribEnabled[4] = {false, false, false, false};
+
+static GLuint *gQuadIndices = NULL;
+static int gQuadIndexCapacity = 0;
+
+static GLuint gBoundTexture = 0;
+static OGLTexWrapCacheEntry gTexWrapCache[TEX_WRAP_CACHE_SIZE];
+
+static float gSceneAmbient[3] = {0.3f, 0.3f, 0.3f};
+static int gNumFillLights = 0;
+static float gLightDirEye[MAX_FILL_LIGHTS][3];
+static float gLightDiffuse[MAX_FILL_LIGHTS][3];
+
+static Boolean gDirtyMatrices = true;
+static Boolean gDirtyNormalMatrix = true;
+static Boolean gDirtyLights = true;
+static Boolean gProgramBound = false;
 
 int gPolysThisFrame;
 int gVRAMUsedThisFrame = 0;
@@ -95,6 +177,385 @@ static uint16_t gGammaRamp5[32];
 static float gGammaRampF[256];
 
 int gNumTexturesAllocated = 0;
+
+/*********************/
+/*    SHADERS        */
+/*********************/
+
+#if CMR_GLES3
+#define CMR_SHADER_HEADER "#version 300 es\nprecision highp float;\n"
+#else
+#define CMR_SHADER_HEADER "#version 330 core\n"
+#endif
+
+static const char *const kVertexShaderSource =
+    CMR_SHADER_HEADER
+    "layout(location = 0) in vec3 aPosition;\n"
+    "layout(location = 1) in vec3 aNormal;\n"
+    "layout(location = 2) in vec2 aTexCoord;\n"
+    "layout(location = 3) in vec4 aColor;\n"
+    "uniform mat4 uModelView;\n"
+    "uniform mat4 uProjection;\n"
+    "uniform mat3 uNormalMatrix;\n"
+    "uniform int uLighting;\n"
+    "uniform int uNormalize;\n"
+    "uniform int uHasNormal;\n"
+    "uniform int uUseVertexColor;\n"
+    "uniform vec4 uCurrentColor;\n"
+    "uniform vec3 uSceneAmbient;\n"
+    "uniform int uNumLights;\n"
+    "uniform vec3 uLightDirEye[4];\n"
+    "uniform vec3 uLightDiffuse[4];\n"
+    "out vec4 vColor;\n"
+    "out vec2 vTexCoord;\n"
+    "void main() {\n"
+    "  gl_Position = uProjection * (uModelView * vec4(aPosition, 1.0));\n"
+    "  vTexCoord = aTexCoord;\n"
+    "  vec4 baseColor = (uUseVertexColor != 0) ? aColor : uCurrentColor;\n"
+    "  if (uLighting != 0) {\n"
+    "    vec3 n = (uHasNormal != 0) ? aNormal : vec3(0.0, 0.0, 1.0);\n"
+    "    vec3 nEye = uNormalMatrix * n;\n"
+    "    if (uNormalize != 0) {\n"
+    "      float lenSq = dot(nEye, nEye);\n"
+    "      if (lenSq > 0.0) {\n"
+    "        nEye *= inversesqrt(lenSq);\n"
+    "      }\n"
+    "    }\n"
+    "    vec3 lightAccum = uSceneAmbient;\n"
+    "    for (int i = 0; i < 4; ++i) {\n"
+    "      if (i < uNumLights) {\n"
+    "        float ndotl = max(dot(nEye, uLightDirEye[i]), 0.0);\n"
+    "        lightAccum += uLightDiffuse[i] * ndotl;\n"
+    "      }\n"
+    "    }\n"
+    "    vColor = vec4(clamp(baseColor.rgb * lightAccum, 0.0, 1.0),\n"
+    "                  clamp(baseColor.a, 0.0, 1.0));\n"
+    "  } else {\n"
+    "    vColor = clamp(baseColor, 0.0, 1.0);\n"
+    "  }\n"
+    "}\n";
+
+static const char *const kFragmentShaderSource =
+    CMR_SHADER_HEADER
+    "in vec4 vColor;\n"
+    "in vec2 vTexCoord;\n"
+    "uniform sampler2D uTexture;\n"
+    "uniform int uTextured;\n"
+    "uniform int uAlphaMode;\n"
+    "out vec4 oFragColor;\n"
+    "void main() {\n"
+    "  vec4 color = vColor;\n"
+    "  if (uTextured != 0) {\n"
+    "    color *= texture(uTexture, vTexCoord);\n"
+    "  }\n"
+    "  if (uAlphaMode == 1) {\n"
+    "    if (color.a <= 0.0) {\n"
+    "      discard;\n"
+    "    }\n"
+    "  } else if (uAlphaMode == 2) {\n"
+    "    if (color.a < 0.998) {\n"
+    "      discard;\n"
+    "    }\n"
+    "  }\n"
+    "  oFragColor = color;\n"
+    "}\n";
+
+static GLuint CompileShader(GLenum type, const char *source,
+                            const char *label) {
+  GLuint shader = glCreateShader(type);
+  if (!shader)
+    DoFatalAlert("OGL: glCreateShader failed for %s", label);
+
+  glShaderSource(shader, 1, &source, NULL);
+  glCompileShader(shader);
+
+  GLint compiled = GL_FALSE;
+  glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+  if (!compiled) {
+    char infoLog[1024];
+    GLsizei len = 0;
+    glGetShaderInfoLog(shader, (GLsizei)sizeof(infoLog) - 1, &len, infoLog);
+    if (len < 0)
+      len = 0;
+    if (len >= (GLsizei)sizeof(infoLog))
+      len = (GLsizei)sizeof(infoLog) - 1;
+    infoLog[len] = '\0';
+    SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Shader compile error (%s): %s",
+                 label, infoLog);
+    glDeleteShader(shader);
+    DoFatalAlert("OpenGL shader compile failed (%s): %s", label, infoLog);
+  }
+  return shader;
+}
+
+static void OGL_InitRendererResources(void) {
+  SDL_memset(&gShader, 0, sizeof(gShader));
+  SDL_memset(&gApplied, 0, sizeof(gApplied));
+  SDL_memset(gTexWrapCache, 0, sizeof(gTexWrapCache));
+  gBoundTexture = 0;
+  gProgramBound = false;
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+  gDirtyLights = true;
+
+  GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertexShaderSource, "vertex");
+  GLuint fs =
+      CompileShader(GL_FRAGMENT_SHADER, kFragmentShaderSource, "fragment");
+
+  GLuint prog = glCreateProgram();
+  if (!prog)
+    DoFatalAlert("OGL: glCreateProgram failed");
+
+  glAttachShader(prog, vs);
+  glAttachShader(prog, fs);
+  glLinkProgram(prog);
+
+  GLint linked = GL_FALSE;
+  glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+  if (!linked) {
+    char infoLog[1024];
+    GLsizei len = 0;
+    glGetProgramInfoLog(prog, (GLsizei)sizeof(infoLog) - 1, &len, infoLog);
+    if (len < 0)
+      len = 0;
+    if (len >= (GLsizei)sizeof(infoLog))
+      len = (GLsizei)sizeof(infoLog) - 1;
+    infoLog[len] = '\0';
+    SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Shader link error: %s", infoLog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glDeleteProgram(prog);
+    DoFatalAlert("OpenGL shader link failed: %s", infoLog);
+  }
+
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+
+  gShader.program = prog;
+  gShader.uModelView = glGetUniformLocation(prog, "uModelView");
+  gShader.uProjection = glGetUniformLocation(prog, "uProjection");
+  gShader.uNormalMatrix = glGetUniformLocation(prog, "uNormalMatrix");
+  gShader.uLighting = glGetUniformLocation(prog, "uLighting");
+  gShader.uNormalize = glGetUniformLocation(prog, "uNormalize");
+  gShader.uHasNormal = glGetUniformLocation(prog, "uHasNormal");
+  gShader.uUseVertexColor = glGetUniformLocation(prog, "uUseVertexColor");
+  gShader.uCurrentColor = glGetUniformLocation(prog, "uCurrentColor");
+  gShader.uSceneAmbient = glGetUniformLocation(prog, "uSceneAmbient");
+  gShader.uNumLights = glGetUniformLocation(prog, "uNumLights");
+  gShader.uLightDirEye = glGetUniformLocation(prog, "uLightDirEye");
+  gShader.uLightDiffuse = glGetUniformLocation(prog, "uLightDiffuse");
+  gShader.uTexture = glGetUniformLocation(prog, "uTexture");
+  gShader.uTextured = glGetUniformLocation(prog, "uTextured");
+  gShader.uAlphaMode = glGetUniformLocation(prog, "uAlphaMode");
+
+  glUseProgram(gShader.program);
+  gProgramBound = true;
+  if (gShader.uTexture >= 0)
+    glUniform1i(gShader.uTexture, 0);
+
+  glGenVertexArrays(1, &gStreamVAO);
+  glGenBuffers(1, &gStreamVBO);
+  glGenBuffers(1, &gStreamEBO);
+  glBindVertexArray(gStreamVAO);
+
+  gStreamVBOCapacity = INITIAL_STREAM_VBO_BYTES;
+  gStreamEBOCapacity = INITIAL_STREAM_EBO_BYTES;
+  gStreamVBOOffset = 0;
+  gStreamEBOOffset = 0;
+
+  glBindBuffer(GL_ARRAY_BUFFER, gStreamVBO);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gStreamVBOCapacity, NULL,
+               GL_STREAM_DRAW);
+
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gStreamEBO);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)gStreamEBOCapacity, NULL,
+               GL_STREAM_DRAW);
+
+  for (int i = 0; i < 4; i++)
+    gAttribEnabled[i] = false;
+
+  glVertexAttrib3f(kAttribLocation_Normal, 0.0f, 0.0f, 1.0f);
+  glVertexAttrib2f(kAttribLocation_TexCoord, 0.0f, 0.0f);
+  glVertexAttrib4f(kAttribLocation_Color, 1.0f, 1.0f, 1.0f, 1.0f);
+
+  glActiveTexture(GL_TEXTURE0);
+}
+
+static void OGL_DisposeRendererResources(void) {
+  if (gStreamEBO) {
+    glDeleteBuffers(1, &gStreamEBO);
+    gStreamEBO = 0;
+  }
+  if (gStreamVBO) {
+    glDeleteBuffers(1, &gStreamVBO);
+    gStreamVBO = 0;
+  }
+  if (gStreamVAO) {
+    glDeleteVertexArrays(1, &gStreamVAO);
+    gStreamVAO = 0;
+  }
+  if (gShader.program) {
+    glUseProgram(0);
+    glDeleteProgram(gShader.program);
+    gShader.program = 0;
+  }
+  if (gQuadIndices) {
+    SDL_free(gQuadIndices);
+    gQuadIndices = NULL;
+    gQuadIndexCapacity = 0;
+  }
+  gStreamVBOCapacity = 0;
+  gStreamEBOCapacity = 0;
+  gStreamVBOOffset = 0;
+  gStreamEBOOffset = 0;
+  gProgramBound = false;
+  gBoundTexture = 0;
+  SDL_memset(&gApplied, 0, sizeof(gApplied));
+  SDL_memset(gTexWrapCache, 0, sizeof(gTexWrapCache));
+}
+
+static void SetAttribEnabled(int loc, Boolean enabled) {
+  if (gAttribEnabled[loc] != enabled) {
+    if (enabled)
+      glEnableVertexAttribArray((GLuint)loc);
+    else
+      glDisableVertexAttribArray((GLuint)loc);
+    gAttribEnabled[loc] = enabled;
+  }
+}
+
+static size_t StreamUpload(GLenum target, GLuint buffer, size_t *offset,
+                           size_t *capacity, const void *data, size_t bytes) {
+  size_t aligned = (*offset + 15u) & ~((size_t)15u);
+  if (aligned + bytes > *capacity) {
+    if (bytes > *capacity) {
+      size_t newCap = *capacity ? *capacity : 65536u;
+      while (newCap < bytes)
+        newCap *= 2u;
+      *capacity = newCap;
+    }
+    glBindBuffer(target, buffer);
+    glBufferData(target, (GLsizeiptr)*capacity, NULL, GL_STREAM_DRAW);
+    aligned = 0;
+  }
+  glBufferSubData(target, (GLintptr)aligned, (GLsizeiptr)bytes, data);
+  *offset = aligned + bytes;
+  return aligned;
+}
+
+static void OGL_FlushDrawState(Boolean hasNormal, Boolean useVertexColor) {
+  if (!gProgramBound) {
+    glUseProgram(gShader.program);
+    gProgramBound = true;
+  }
+
+  if (!gApplied.valid || gApplied.cullFace != gState.cullFace) {
+    if (gState.cullFace)
+      glEnable(GL_CULL_FACE);
+    else
+      glDisable(GL_CULL_FACE);
+    gApplied.cullFace = gState.cullFace;
+  }
+
+  if (!gApplied.valid || gApplied.depthTest != gState.depthTest) {
+    if (gState.depthTest)
+      glEnable(GL_DEPTH_TEST);
+    else
+      glDisable(GL_DEPTH_TEST);
+    gApplied.depthTest = gState.depthTest;
+  }
+
+  if (!gApplied.valid || gApplied.depthMask != gState.depthMask) {
+    glDepthMask(gState.depthMask ? GL_TRUE : GL_FALSE);
+    gApplied.depthMask = gState.depthMask;
+  }
+
+  if (!gApplied.valid || gApplied.blend != gState.blend) {
+    if (gState.blend)
+      glEnable(GL_BLEND);
+    else
+      glDisable(GL_BLEND);
+    gApplied.blend = gState.blend;
+  }
+
+  if (!gApplied.valid || gApplied.blendSrc != gState.blendSrc ||
+      gApplied.blendDst != gState.blendDst) {
+    glBlendFunc(gState.blendSrc, gState.blendDst);
+    gApplied.blendSrc = gState.blendSrc;
+    gApplied.blendDst = gState.blendDst;
+  }
+
+  if (gDirtyMatrices) {
+    glUniformMatrix4fv(gShader.uModelView, 1, GL_FALSE, gState.modelView.value);
+    glUniformMatrix4fv(gShader.uProjection, 1, GL_FALSE,
+                       gState.projection.value);
+    gDirtyMatrices = false;
+    gDirtyNormalMatrix = true;
+  }
+
+  if (gState.lighting && gDirtyNormalMatrix) {
+    float normalMat[9];
+    OGL_ComputeNormalMatrix(&gState.modelView, normalMat);
+    glUniformMatrix3fv(gShader.uNormalMatrix, 1, GL_FALSE, normalMat);
+    gDirtyNormalMatrix = false;
+  }
+
+  if (gDirtyLights) {
+    glUniform3fv(gShader.uSceneAmbient, 1, gSceneAmbient);
+    glUniform1i(gShader.uNumLights, gNumFillLights);
+    if (gNumFillLights > 0) {
+      glUniform3fv(gShader.uLightDirEye, gNumFillLights, &gLightDirEye[0][0]);
+      glUniform3fv(gShader.uLightDiffuse, gNumFillLights, &gLightDiffuse[0][0]);
+    }
+    gDirtyLights = false;
+  }
+
+  int lighting = gState.lighting ? 1 : 0;
+  int normalize = gState.normalize ? 1 : 0;
+  int hasNormalInt = hasNormal ? 1 : 0;
+  int useVertColorInt = useVertexColor ? 1 : 0;
+  int textured = gState.texturing ? 1 : 0;
+  int alphaMode = gState.alphaTest ? (int)gState.alphaMode : 0;
+
+  if (!gApplied.valid || gApplied.lighting != lighting) {
+    glUniform1i(gShader.uLighting, lighting);
+    gApplied.lighting = lighting;
+  }
+  if (!gApplied.valid || gApplied.normalize != normalize) {
+    glUniform1i(gShader.uNormalize, normalize);
+    gApplied.normalize = normalize;
+  }
+  if (!gApplied.valid || gApplied.hasNormal != hasNormalInt) {
+    glUniform1i(gShader.uHasNormal, hasNormalInt);
+    gApplied.hasNormal = hasNormalInt;
+  }
+  if (!gApplied.valid || gApplied.useVertexColor != useVertColorInt) {
+    glUniform1i(gShader.uUseVertexColor, useVertColorInt);
+    gApplied.useVertexColor = useVertColorInt;
+  }
+  if (!gApplied.valid || gApplied.textured != textured) {
+    glUniform1i(gShader.uTextured, textured);
+    gApplied.textured = textured;
+  }
+  if (!gApplied.valid || gApplied.alphaMode != alphaMode) {
+    glUniform1i(gShader.uAlphaMode, alphaMode);
+    gApplied.alphaMode = alphaMode;
+  }
+
+  if (!useVertexColor &&
+      (!gApplied.valid || gApplied.currentColor[0] != gState.color[0] ||
+       gApplied.currentColor[1] != gState.color[1] ||
+       gApplied.currentColor[2] != gState.color[2] ||
+       gApplied.currentColor[3] != gState.color[3])) {
+    glUniform4fv(gShader.uCurrentColor, 1, gState.color);
+    gApplied.currentColor[0] = gState.color[0];
+    gApplied.currentColor[1] = gState.color[1];
+    gApplied.currentColor[2] = gState.color[2];
+    gApplied.currentColor[3] = gState.color[3];
+  }
+
+  gApplied.valid = true;
+}
 
 /******************** OGL BOOT *****************/
 //
@@ -110,19 +571,7 @@ void OGL_Boot(void) {
 
   /* INITIALIZE GAMMA RAMP */
 
-  for (int i = 0; i < 256; i++) {
-    double v = (double)i / 255.0;
-    double corrected = pow(v, 1.0 / GAMMA_CORRECTION);
-    gGammaRampF[i] = corrected;
-    gGammaRamp8[i] = (uint8_t)(corrected * 255.0);
-  }
-
-  for (int i = 0; i < 32; i++) // 5-bit gamma ramp (for 16-bit packed BGRA)
-  {
-    double v = (double)i / 31.0;
-    double corrected = pow(v, 1.0 / GAMMA_CORRECTION);
-    gGammaRamp5[i] = (uint16_t)(corrected * 31.0);
-  }
+  OGL_InitGammaTables(gGammaRamp8, gGammaRamp5, gGammaRampF, GAMMA_CORRECTION);
 
   /***************************/
   /* GET OPENGL CAPABILITIES */
@@ -130,7 +579,7 @@ void OGL_Boot(void) {
 
   /* SEE IF SUPPORT 1024x1024 TEXTURES */
 
-  GLint maxTexSize;
+  GLint maxTexSize = 0;
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
   if (maxTexSize < 1024)
     DoFatalAlert("Your video card cannot do 1024x1024 textures, so it is below "
@@ -175,10 +624,10 @@ void OGL_NewViewDef(OGLSetupInputType *viewDef) {
   const OGLPoint3D cameraFrom = {0, 0, 0.0};
   const OGLPoint3D cameraTo = {0, 0, -1};
   const OGLVector3D cameraUp = {0.0, 1.0, 0.0};
-  const OGLColorRGBA ambientColor = {.3, .3, .3, 1};
-  const OGLColorRGBA fillColor = {1.0, 1.0, 1.0, 1};
+  const OGLColorRGBA ambientColor = {.3f, .3f, .3f, 1};
+  const OGLColorRGBA fillColor = {1.0f, 1.0f, 1.0f, 1};
   static OGLVector3D fillDirection1 = {1, 0, -1};
-  static OGLVector3D fillDirection2 = {-1, -.3, -.3};
+  static OGLVector3D fillDirection2 = {-1, -.3f, -.3f};
 
   OGLVector3D_Normalize(&fillDirection1, &fillDirection1);
   OGLVector3D_Normalize(&fillDirection2, &fillDirection2);
@@ -202,14 +651,14 @@ void OGL_NewViewDef(OGLSetupInputType *viewDef) {
   }
   viewDef->camera.hither = 10;
   viewDef->camera.yon = 4000;
-  viewDef->camera.fov = 1.1;
+  viewDef->camera.fov = 1.1f;
 
   viewDef->styles.usePhong = false;
 
   viewDef->styles.useFog = false;
   viewDef->styles.fogStart = viewDef->camera.yon * .5f;
   viewDef->styles.fogEnd = viewDef->camera.yon;
-  viewDef->styles.fogDensity = 1.0;
+  viewDef->styles.fogDensity = 1.0f;
   viewDef->styles.fogMode = GL_LINEAR;
 
   viewDef->lights.ambientColor = ambientColor;
@@ -272,7 +721,7 @@ void OGL_SetupGameView(OGLSetupInputType *setupDefPtr) {
   OGLColorRGBA clearColor = setupDefPtr->view.clearColor;
   OGL_FixColorGamma(&clearColor);
 
-  glClearColor(clearColor.r, clearColor.g, clearColor.b, 1.0);
+  glClearColor(clearColor.r, clearColor.g, clearColor.b, 1.0f);
   OGL_CheckError();
 
   OGL_SetStyles(setupDefPtr);
@@ -281,11 +730,10 @@ void OGL_SetupGameView(OGLSetupInputType *setupDefPtr) {
   OGL_CreateLights(&setupDefPtr->lights);
   OGL_CheckError();
 
-  SDL_GL_SetSwapInterval(1); // gCommandLine.vsync);
+  SDL_GL_SetSwapInterval(1);
 
   /* PASS BACK INFO */
 
-  //	gGameView->drawContext 		= gAGLContext;
   gGameView->clip = setupDefPtr->view.clip;
   gGameView->hither = setupDefPtr->camera.hither; // remember hither/yon
   gGameView->yon = setupDefPtr->camera.yon;
@@ -295,9 +743,6 @@ void OGL_SetupGameView(OGLSetupInputType *setupDefPtr) {
   gGameView->fadePillarbox = false;
   gGameView->fadeInDuration = .25f;
   gGameView->fadeOutDuration = .15f;
-
-  //	gGameView->isActive = true;
-  //// it's now an active structure
 
   gGameView->lightList = setupDefPtr->lights; // copy lights
 
@@ -326,12 +771,6 @@ void OGL_SetupGameView(OGLSetupInputType *setupDefPtr) {
 }
 
 /***************** OGL_DisposeGameView ***********************/
-//
-// Disposes of all data created by OGL_SetupGameView
-//
-// Source port note: The original used to kill the draw context here,
-// but we keep one DC throughout the lifetime of the program.
-//
 
 void OGL_DisposeGameView(void) {
   GAME_ASSERT(gGameView); // see if this setup exists
@@ -343,47 +782,29 @@ void OGL_DisposeGameView(void) {
 }
 
 /**************** OGL: CREATE DRAW CONTEXT *********************/
-//
-// Source port note: The original used to create a new DC for each scene,
-// but we keep one DC throughout the lifetime of the program.
-//
 
 static void OGL_CreateDrawContext(void) {
   GAME_ASSERT_MESSAGE(gSDLWindow, "Window must be created before the DC!");
-
-  /* CREATE AGL CONTEXT & ATTACH TO WINDOW */
 
   gAGLContext = SDL_GL_CreateContext(gSDLWindow);
 
   if (!gAGLContext)
     DoFatalAlert(SDL_GetError());
 
-  /* ACTIVATE CONTEXT */
-
   bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
   GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
 
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-  // gl4es must be initialized against the context the game actually renders with.
-  // Boot previously created and leaked a separate context solely for this setup.
-  set_getprocaddress((void *(*)(const char *)) SDL_GL_GetProcAddress);
-  initialize_gl4es();
-  gGL4ESInitialized = true;
-  while (glGetError() != GL_NO_ERROR)
-    ;
-#endif
+  if (!OGL_LoadFunctions())
+    DoFatalAlert("Failed to load required OpenGL 3.3 / ES 3.0 functions.");
+
+  const char *glVer = (const char *)glGetString(GL_VERSION);
+  const char *glRen = (const char *)glGetString(GL_RENDERER);
+  SDL_Log("OGL: Context ready: %s [%s]", glVer ? glVer : "unknown",
+          glRen ? glRen : "unknown");
+
+  OGL_InitRendererResources();
 
   GAME_ASSERT(glGetError() == GL_NO_ERROR);
-
-#if 0
-			/* GET OPENGL EXTENSIONS */
-			//
-			// On Mac/Linux, we only need to do this once.
-			// But on Windows, we must do it whenever we create a draw context.
-			//
-
-	OGL_InitFunctions();
-#endif
 }
 
 /**************** OGL: DISPOSE DRAW CONTEXT *********************/
@@ -392,12 +813,9 @@ static void OGL_DisposeDrawContext(void) {
   if (!gAGLContext)
     return;
 
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-  if (gGL4ESInitialized) {
-    close_gl4es();
-    gGL4ESInitialized = false;
+  if (gSDLWindow && SDL_GL_MakeCurrent(gSDLWindow, gAGLContext)) {
+    OGL_DisposeRendererResources();
   }
-#endif
 
   SDL_GL_MakeCurrent(gSDLWindow, NULL); // make context not current
   SDL_GL_DestroyContext(gAGLContext);   // nuke context
@@ -413,139 +831,190 @@ static void OGL_DisposeDrawContext(void) {
 static void OGL_InitDrawContext(void) {
   GAME_ASSERT(gStateStackIndex == 0);
 
+  OGLMatrix4x4_SetIdentity(&gState.modelView);
+  OGLMatrix4x4_SetIdentity(&gState.projection);
+  gState.color[0] = 1.0f;
+  gState.color[1] = 1.0f;
+  gState.color[2] = 1.0f;
+  gState.color[3] = 1.0f;
+  gState.blendSrc = GL_SRC_ALPHA;
+  gState.blendDst = GL_ONE_MINUS_SRC_ALPHA;
+  gState.alphaMode = kOGLAlphaTest_NotEqualZero;
+  gState.projectionType = kProjectionType3D;
+  gState.lighting = false;
+  gState.cullFace = true;
+  gState.depthTest = true;
+  gState.depthMask = true;
+  gState.normalize = true;
+  gState.texturing = false;
+  gState.blend = false;
+  gState.alphaTest = true;
+
+  gMyState_Lighting = false;
+  gMyState_ProjectionType = kProjectionType3D;
+
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+  gApplied.valid = false;
+
   glEnable(GL_DEPTH_TEST); // use z-buffer
+  glDepthMask(GL_TRUE);
 
-  {
-    GLfloat color[] = {1, 1, 1, 1}; // set global material color to white
-    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE, color);
-  }
-
-  glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
-  glEnable(GL_COLOR_MATERIAL);
-
-  glEnable(GL_NORMALIZE);
-
-  OGL_DisableLighting();
-
-  glClearColor(0, .25f, .5f, 1.0f);
+  glClearColor(0.0f, 0.25f, 0.5f, 1.0f);
 }
 
 /**************** OGL: SET STYLES ****************/
 
 static void OGL_SetStyles(OGLSetupInputType *setupDefPtr) {
-  OGLStyleDefType *styleDefPtr = &setupDefPtr->styles;
+  (void)setupDefPtr;
 
-  glEnable(GL_CULL_FACE); // activate culling
+  OGL_SetCullFace(true);
   glCullFace(GL_BACK);
   glFrontFace(GL_CCW); // CCW is front face
 
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); // set default blend func
-  glDisable(GL_BLEND); // but turn it off by default
+  OGL_SetBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  OGL_SetBlend(false);
 
-  glDisable(GL_RESCALE_NORMAL);
-
-  glHint(GL_FOG_HINT, GL_NICEST); // pixel accurate fog?
-
-  OGL_CheckError();
-
-  /* ENABLE ALPHA CHANNELS */
-
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-  glEnable(GL_ALPHA_TEST);
-  // Suppress potential 0x502 error from glAlphaFunc on some emulators/devices
-  while (glGetError() != GL_NO_ERROR)
-    ;
-  glAlphaFunc(GL_GREATER, 0.5f);
-  while (glGetError() != GL_NO_ERROR)
-    ;
-#else
-  glEnable(GL_ALPHA_TEST);
-  glAlphaFunc(GL_NOTEQUAL, 0); // draw any pixel who's Alpha != 0
-#endif
-
-  /* SET FOG */
-
-  glHint(GL_FOG_HINT, GL_FASTEST);
-
-  if (styleDefPtr->useFog) {
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-    glFogf(GL_FOG_MODE, (float)styleDefPtr->fogMode);
-#else
-    glFogi(GL_FOG_MODE, styleDefPtr->fogMode);
-#endif
-    glFogf(GL_FOG_DENSITY, styleDefPtr->fogDensity);
-    glFogf(GL_FOG_START, styleDefPtr->fogStart);
-    glFogf(GL_FOG_END, styleDefPtr->fogEnd);
-    glFogfv(GL_FOG_COLOR, &setupDefPtr->view.clearColor.r);
-    glEnable(GL_FOG);
-  } else
-    glDisable(GL_FOG);
+  // Unified alpha test across desktop and mobile: draw any pixel whose Alpha != 0.
+  OGL_SetAlphaTest(true);
+  OGL_SetAlphaTestMode(kOGLAlphaTest_NotEqualZero);
 
   OGL_CheckError();
 }
 
 /********************* OGL: CREATE LIGHTS ************************/
-//
-// NOTE:  The Projection matrix must be the identity or lights will be
-// transformed.
-//
 
 static void OGL_CreateLights(OGLLightDefType *lightDefPtr) {
-  GLfloat ambient[4];
-
   OGL_EnableLighting();
 
-  /************************/
-  /* CREATE AMBIENT LIGHT */
-  /************************/
-
-  ambient[0] = lightDefPtr->ambientColor.r;
-  ambient[1] = lightDefPtr->ambientColor.g;
-  ambient[2] = lightDefPtr->ambientColor.b;
-  ambient[3] = 1;
-  glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient); // set scene ambient light
-
-  /**********************/
-  /* CREATE FILL LIGHTS */
-  /**********************/
+  gSceneAmbient[0] = lightDefPtr->ambientColor.r;
+  gSceneAmbient[1] = lightDefPtr->ambientColor.g;
+  gSceneAmbient[2] = lightDefPtr->ambientColor.b;
 
   GAME_ASSERT(lightDefPtr->numFillLights <= MAX_FILL_LIGHTS);
+  gNumFillLights = lightDefPtr->numFillLights;
 
   for (int i = 0; i < lightDefPtr->numFillLights; i++) {
-    static GLfloat lightamb[4] = {0.0, 0.0, 0.0, 1.0};
-    GLfloat lightVec[4];
-    GLfloat diffuse[4];
-
-    /* SET FILL DIRECTION */
-
     OGLVector3D_Normalize(&lightDefPtr->fillDirection[i],
                           &lightDefPtr->fillDirection[i]);
-    lightVec[0] =
-        -lightDefPtr->fillDirection[i].x; // negate vector because OGL is stupid
-    lightVec[1] = -lightDefPtr->fillDirection[i].y;
-    lightVec[2] = -lightDefPtr->fillDirection[i].z;
-    lightVec[3] =
-        0; // when w==0, this is a directional light, if 1 then point light
-    glLightfv(GL_LIGHT0 + i, GL_POSITION, lightVec);
+    OGLVector3D towardLight = {
+        -lightDefPtr->fillDirection[i].x,
+        -lightDefPtr->fillDirection[i].y,
+        -lightDefPtr->fillDirection[i].z,
+    };
+    OGL_TransformDirectionEye(&gState.modelView, &towardLight, gLightDirEye[i]);
 
-    /* SET COLOR */
-
-    glLightfv(GL_LIGHT0 + i, GL_AMBIENT, lightamb);
-
-    diffuse[0] = lightDefPtr->fillColor[i].r;
-    diffuse[1] = lightDefPtr->fillColor[i].g;
-    diffuse[2] = lightDefPtr->fillColor[i].b;
-    diffuse[3] = 1;
-
-    glLightfv(GL_LIGHT0 + i, GL_DIFFUSE, diffuse);
-
-    glEnable(GL_LIGHT0 + i); // enable the light
+    gLightDiffuse[i][0] = lightDefPtr->fillColor[i].r;
+    gLightDiffuse[i][1] = lightDefPtr->fillColor[i].g;
+    gLightDiffuse[i][2] = lightDefPtr->fillColor[i].b;
   }
 
-  /* DISABLE OTHER LIGHTS THAT MIGHT STILL BE ACTIVE FROM PREVIOUS SCENE */
-
   for (int i = lightDefPtr->numFillLights; i < MAX_FILL_LIGHTS; i++) {
-    glDisable(GL_LIGHT0 + i);
+    gLightDirEye[i][0] = 0.0f;
+    gLightDirEye[i][1] = 0.0f;
+    gLightDirEye[i][2] = 1.0f;
+    gLightDiffuse[i][0] = 0.0f;
+    gLightDiffuse[i][1] = 0.0f;
+    gLightDiffuse[i][2] = 0.0f;
+  }
+
+  gDirtyLights = true;
+}
+
+static void MaybeDumpSmokeFrame(void) {
+  if (!gCommandLine.smokeTestFrames)
+    return;
+  const char *dumpPath = SDL_getenv("CMR_SMOKE_FRAME_DUMP");
+  if (!dumpPath || !dumpPath[0])
+    return;
+
+  static int sDrawCount = 0;
+  sDrawCount++;
+  const char *targetStr = SDL_getenv("CMR_SMOKE_FRAME_DUMP_INDEX");
+  int targetIndex =
+      (targetStr && targetStr[0]) ? SDL_atoi(targetStr)
+                                  : gCommandLine.smokeTestFrames;
+  if (sDrawCount != targetIndex)
+    return;
+
+  int w = gGameWindowWidth;
+  int h = gGameWindowHeight;
+  if (w <= 0 || h <= 0)
+    return;
+
+  uint8_t *rgba = (uint8_t *)SDL_malloc((size_t)w * (size_t)h * 4);
+  if (!rgba) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to allocate %dx%d framebuffer", w,
+                 h);
+    return;
+  }
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+
+  size_t rowBytes = (size_t)w * 3;
+  uint8_t *row = (uint8_t *)SDL_malloc(rowBytes);
+  if (!row) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to allocate row buffer (%zu bytes)",
+                 rowBytes);
+    SDL_free(rgba);
+    return;
+  }
+
+  SDL_IOStream *io = SDL_IOFromFile(dumpPath, "wb");
+  if (!io) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to open %s: %s", dumpPath,
+                 SDL_GetError());
+    SDL_free(row);
+    SDL_free(rgba);
+    return;
+  }
+
+  bool ok = true;
+  char errBuf[256] = {0};
+  char header[64];
+  int headerLen = SDL_snprintf(header, sizeof(header), "P6\n%d %d\n255\n", w, h);
+  if (headerLen <= 0 || (size_t)headerLen >= sizeof(header)) {
+    SDL_strlcpy(errBuf, "failed to format PPM header", sizeof(errBuf));
+    ok = false;
+  } else if (SDL_WriteIO(io, header, (size_t)headerLen) != (size_t)headerLen) {
+    SDL_strlcpy(errBuf, SDL_GetError(), sizeof(errBuf));
+    ok = false;
+  }
+
+  for (int y = h - 1; ok && y >= 0; y--) {
+    const uint8_t *src = rgba + (size_t)y * (size_t)w * 4;
+    for (int x = 0; x < w; x++) {
+      row[x * 3 + 0] = src[x * 4 + 0];
+      row[x * 3 + 1] = src[x * 4 + 1];
+      row[x * 3 + 2] = src[x * 4 + 2];
+    }
+    if (SDL_WriteIO(io, row, rowBytes) != rowBytes) {
+      SDL_strlcpy(errBuf, SDL_GetError(), sizeof(errBuf));
+      ok = false;
+    }
+  }
+
+  if (!SDL_CloseIO(io)) {
+    if (ok) {
+      SDL_strlcpy(errBuf, SDL_GetError(), sizeof(errBuf));
+    }
+    ok = false;
+  }
+
+  SDL_free(row);
+  SDL_free(rgba);
+
+  if (ok) {
+    SDL_Log("SMOKE_FRAME_DUMP: wrote %dx%d to %s (draw #%d)", w, h, dumpPath,
+            sDrawCount);
+  } else {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to write %dx%d to %s: %s", w, h,
+                 dumpPath, errBuf[0] ? errBuf : "unknown I/O error");
+    SDL_RemovePath(dumpPath);
   }
 }
 
@@ -558,19 +1027,21 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
       SDL_GL_MakeCurrent(gSDLWindow, gAGLContext); // make context active
   GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
 
-#if 0
-	if (gGammaFadePercent <= 0)							// if we just finished fading out and haven't started fading in yet, just show black
-	{
-		glClearColor(0, 0, 0, 1);
-		glClear(GL_COLOR_BUFFER_BIT);
-		SDL_GL_SwapWindow(gSDLWindow);					// end render loop
-		return;
-	}
-#endif
-
   /* UPDATE WINDOW SIZE ONCE PER FRAME */
 
   SDL_GetWindowSizeInPixels(gSDLWindow, &gGameWindowWidth, &gGameWindowHeight);
+
+  /* PREPARE STREAMING BUFFERS FOR NEW FRAME */
+
+  glBindVertexArray(gStreamVAO);
+  glBindBuffer(GL_ARRAY_BUFFER, gStreamVBO);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gStreamVBOCapacity, NULL,
+               GL_STREAM_DRAW);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gStreamEBO);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)gStreamEBOCapacity, NULL,
+               GL_STREAM_DRAW);
+  gStreamVBOOffset = 0;
+  gStreamEBOOffset = 0;
 
   /* INIT SOME STUFF */
 
@@ -587,22 +1058,23 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
   gPolysThisFrame = 0; // init poly counter
   gMostRecentMaterial = nil;
   gGlobalMaterialFlags = 0;
-  glColor4f(1, 1, 1, 1);
-  glEnable(GL_COLOR_MATERIAL); //---
+  OGL_SetColor(1.0f, 1.0f, 1.0f, 1.0f);
 
   /*****************/
   /* CLEAR BUFFERS */
   /*****************/
+
+  if (!gState.depthMask || !gApplied.valid || !gApplied.depthMask) {
+    glDepthMask(GL_TRUE);
+    gApplied.depthMask = true;
+    gState.depthMask = true;
+  }
 
   if (gGameView->clearBackBuffer || (gDebugMode == 3)) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   } else {
     glClear(GL_DEPTH_BUFFER_BIT);
   }
-
-  //	glColor4f(1,1,1,1);
-  //	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);		// this
-  //lets us hot-switch between anaglyph and non-anaglyph in the settings
 
   /**************************************/
   /* DRAW EACH SPLIT-SCREEN PANE IF ANY */
@@ -636,6 +1108,10 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
   /**************************/
 
   if (GetNewKeyState(SDL_SCANCODE_F8)) {
+#if CMR_GLES3
+    if (++gDebugMode > 2)
+      gDebugMode = 0;
+#else
     if (++gDebugMode > 3)
       gDebugMode = 0;
 
@@ -643,11 +1119,14 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
       glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
     else
       glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+#endif
   }
 
   /**************/
   /* END RENDER */
   /**************/
+
+  MaybeDumpSmokeFrame();
 
   /* SWAP THE BUFFS */
 
@@ -690,7 +1169,8 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
     w = clippedWidth;
     h = clippedHeight;
   } else if (gGameView->pillarboxRatio > 0) {
-    int widescreenAdjustedWidth = gGameWindowHeight * gGameView->pillarboxRatio;
+    int widescreenAdjustedWidth =
+        (int)(gGameWindowHeight * gGameView->pillarboxRatio);
 
     if (widescreenAdjustedWidth <= gGameWindowWidth) {
       // keep height
@@ -701,7 +1181,7 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
     } else {
       // keep width
       w = gGameWindowWidth;
-      h = gGameWindowWidth / gGameView->pillarboxRatio;
+      h = (int)(gGameWindowWidth / gGameView->pillarboxRatio);
       x = 0;
       y = (gGameWindowHeight - h) / 2;
     }
@@ -718,10 +1198,10 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
     _2pwide:
       x = l;
       w = clippedWidth;
-      h = 0.5f * (clippedHeight - div) + 0.5f;
+      h = (int)(0.5f * (clippedHeight - div) + 0.5f);
       switch (fakePane) {
       case 0: // top pane (y points up!)
-        y = t + 0.5f * (clippedHeight + div) + 0.5f;
+        y = (int)(t + 0.5f * (clippedHeight + div) + 0.5f);
         break;
 
       case 1: // bottom pane (y points up!)
@@ -735,7 +1215,7 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
 
     case SPLITSCREEN_MODE_2P_TALL:
     _2ptall:
-      w = 0.5f * (clippedWidth - div) + 0.5f;
+      w = (int)(0.5f * (clippedWidth - div) + 0.5f);
       h = clippedHeight;
       y = t;
       switch (fakePane) {
@@ -744,7 +1224,7 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
         break;
 
       case 1:
-        x = l + 0.5f * (clippedWidth + div) + 0.5f;
+        x = (int)(l + 0.5f * (clippedWidth + div) + 0.5f);
         break;
 
       default:
@@ -789,11 +1269,11 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
       int column = fakePane & 1;
       int row = fakePane < 2 ? 1 : 0;
 
-      w = 0.5f * (clippedWidth - div) + 0.5f;
-      h = 0.5f * (clippedHeight - div) + 0.5f;
+      w = (int)(0.5f * (clippedWidth - div) + 0.5f);
+      h = (int)(0.5f * (clippedHeight - div) + 0.5f);
 
-      x = l + (0.5f * column) * (clippedWidth + div) + 0.5f;
-      y = t + (0.5f * row) * (clippedHeight + div) + 0.5f;
+      x = (int)(l + (0.5f * column) * (clippedWidth + div) + 0.5f);
+      y = (int)(t + (0.5f * row) * (clippedHeight + div) + 0.5f);
 
       break;
     }
@@ -802,11 +1282,11 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
       int column = fakePane % 3;
       int row = fakePane < 3 ? 1 : 0;
 
-      w = (1.0f / 3.0f) * (clippedWidth - div) + 0.5f;
-      h = (1.0f / 2.0f) * (clippedHeight - div) + 0.5f;
+      w = (int)((1.0f / 3.0f) * (clippedWidth - div) + 0.5f);
+      h = (int)((1.0f / 2.0f) * (clippedHeight - div) + 0.5f);
 
-      x = l + (column * (1.0f / 3.0f)) * (clippedWidth + div) + 0.5f;
-      y = t + (row * (1.0f / 2.0f)) * (clippedHeight + div) + 0.5f;
+      x = (int)(l + (column * (1.0f / 3.0f)) * (clippedWidth + div) + 0.5f);
+      y = (int)(t + (row * (1.0f / 2.0f)) * (clippedHeight + div) + 0.5f);
       break;
     }
 
@@ -823,175 +1303,93 @@ static void OGL_UpdatePaneViewport(Byte whichPane) {
 
 #pragma mark -
 
-void OGL_FixColorGamma(OGLColorRGBA *color) {
-  color->r = gGammaRampF[(uint8_t)(color->r * 255.0f)];
-  color->g = gGammaRampF[(uint8_t)(color->g * 255.0f)];
-  color->b = gGammaRampF[(uint8_t)(color->b * 255.0f)];
+static inline uint8_t FloatColorToByte(float c) {
+  if (c <= 0.0f)
+    return 0;
+  if (c >= 1.0f)
+    return 255;
+  return (uint8_t)(c * 255.0f);
 }
 
-static void OGL_FixTextureGamma(uint8_t *imageMemory, int width, int height,
-                                GLint srcFormat, GLint dataType) {
-  GAME_ASSERT_MESSAGE(gGammaRamp8[255] != 0, "Gamma ramp wasn't initialized");
-
-#if __BIG_ENDIAN__
-  // TODO: Review this function for big-endian targets. For now, just don't
-  // gamma-correct the textures.
-  return;
-#endif
-
-  switch (srcFormat) {
-  case GL_RGB:
-    if (dataType == GL_UNSIGNED_BYTE) {
-      for (int i = 0; i < 3 * width * height; i++) {
-        imageMemory[i] = gGammaRamp8[imageMemory[i]];
-      }
-      return;
-    }
-    break;
-
-  case GL_RGBA:
-    if (dataType == GL_UNSIGNED_BYTE) {
-      for (int i = 0; i < 4 * width * height; i += 4) {
-        imageMemory[i + 0] = gGammaRamp8[imageMemory[i + 0]];
-        imageMemory[i + 1] = gGammaRamp8[imageMemory[i + 1]];
-        imageMemory[i + 2] = gGammaRamp8[imageMemory[i + 2]];
-      }
-      return;
-    }
-    break;
-
-  case GL_BGRA:
-    if (dataType == GL_UNSIGNED_BYTE) {
-      for (int i = 0; i < 4 * width * height; i += 4) {
-        imageMemory[i + 1] = gGammaRamp8[imageMemory[i + 1]];
-        imageMemory[i + 2] = gGammaRamp8[imageMemory[i + 2]];
-        imageMemory[i + 3] = gGammaRamp8[imageMemory[i + 3]];
-      }
-      return;
-    } else if (dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV) {
-      OGLColorBGRA16 *colorPtr = ((OGLColorBGRA16 *)imageMemory);
-      for (int i = 0; i < width * height; i++) {
-        colorPtr->b = gGammaRamp5[colorPtr->b];
-        colorPtr->g = gGammaRamp5[colorPtr->g];
-        colorPtr->r = gGammaRamp5[colorPtr->r];
-        colorPtr++;
-      }
-      return;
-    }
-    break;
-  }
-
-  // Log once per unsupported format combination to avoid spam
-  static GLint sLastFormat = 0;
-  static GLint sLastType = 0;
-  if (srcFormat != sLastFormat || dataType != sLastType) {
-    sLastFormat = srcFormat;
-    sLastType = dataType;
-    SDL_Log("Gamma correction not supported for srcFormat $%x / dataType $%x",
-            srcFormat, dataType);
-  }
+void OGL_FixColorGamma(OGLColorRGBA *color) {
+  color->r = gGammaRampF[FloatColorToByte(color->r)];
+  color->g = gGammaRampF[FloatColorToByte(color->g)];
+  color->b = gGammaRampF[FloatColorToByte(color->b)];
 }
 
 /***************** OGL TEXTUREMAP LOAD **************************/
 
 GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
                            GLint srcFormat, GLint destFormat, GLint dataType) {
-  GLuint textureName;
+  GLuint textureName = 0;
+
+  GAME_ASSERT_MESSAGE(gGammaRamp8[255] != 0, "Gamma ramp wasn't initialized");
+
+  if (!imageMemory || width <= 0 || height <= 0)
+    DoFatalAlert("OGL_TextureMap_Load: invalid texture parameters!");
+
+  uint64_t rgbaBytes = (uint64_t)width * (uint64_t)height * 4u;
+  if (rgbaBytes > (uint64_t)INT32_MAX)
+    DoFatalAlert("OGL_TextureMap_Load: texture dimensions overflow!");
+
+  uint8_t *rgba8 = (uint8_t *)SDL_malloc((size_t)rgbaBytes);
+  if (!rgba8)
+    DoFatalAlert("OGL_TextureMap_Load: out of memory!");
+
+  bool noGamma = (gLoadTextureFlags & kLoadTextureFlags_NoGammaFix) != 0;
+  if (!OGL_ConvertTextureToRGBA8(imageMemory, width, height, srcFormat,
+                                 destFormat, dataType, noGamma, gGammaRamp8,
+                                 gGammaRamp5, rgba8)) {
+    SDL_free(rgba8);
+    DoFatalAlert("OGL_TextureMap_Load: unsupported format 0x%x / type 0x%x",
+                 srcFormat, dataType);
+  }
 
   /* GET A UNIQUE TEXTURE NAME & INITIALIZE IT */
 
   glGenTextures(1, &textureName);
-  if (OGL_CheckError())
+  if (OGL_CheckError()) {
+    SDL_free(rgba8);
     DoFatalAlert("OGL_TextureMap_Load: glGenTextures failed!");
+  }
 
   gNumTexturesAllocated++;
 
-  glBindTexture(GL_TEXTURE_2D,
-                textureName); // this is now the currently active texture
-  if (OGL_CheckError())
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, textureName);
+  gBoundTexture = textureName;
+  if (OGL_CheckError()) {
+    SDL_free(rgba8);
     DoFatalAlert("OGL_TextureMap_Load: glBindTexture failed!");
+  }
 
-  GLint filter = gLoadTextureFlags & kLoadTextureFlags_NearestNeighbor
+  // Record default OpenGL wrap mode in the cache for this texture.
+  OGLTexWrapCacheEntry *cacheEntry =
+      &gTexWrapCache[textureName % TEX_WRAP_CACHE_SIZE];
+  cacheEntry->tex = textureName;
+  cacheEntry->wrapS = GL_REPEAT;
+  cacheEntry->wrapT = GL_REPEAT;
+
+  GLint filter = (gLoadTextureFlags & kLoadTextureFlags_NearestNeighbor)
                      ? GL_NEAREST
                      : GL_LINEAR;
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-  // GLES 1.1 requires internalFormat to be GL_RGBA/GL_RGB/etc, NOT GL_BGRA.
-  // Also, the emulator might not support GL_BGRA matches for src format either.
-  // So we manually swizzle BGRA -> RGBA and pass GL_RGBA for everything.
-
-  if (srcFormat == GL_BGRA && dataType == GL_UNSIGNED_BYTE) {
-    uint8_t *pixels = (uint8_t *)imageMemory;
-    int numPixels = width * height;
-    for (int i = 0; i < numPixels; i++) {
-      uint8_t b = pixels[i * 4 + 0];
-      uint8_t r = pixels[i * 4 + 2];
-      pixels[i * 4 + 0] = r; // R
-      pixels[i * 4 + 2] = b; // B
-    }
-    srcFormat = GL_RGBA;
-  }
-  // 2. Handle GL_BGR -> GL_RGB swizzle (0x80E0)
-  else if (srcFormat == 0x80E0) {
-    uint8_t *pixels = (uint8_t *)imageMemory;
-    int numPixels = width * height;
-    for (int i = 0; i < numPixels; i++) {
-      uint8_t b = pixels[i * 3 + 0];
-      uint8_t r = pixels[i * 3 + 2];
-      pixels[i * 3 + 0] = r; // R
-      pixels[i * 3 + 2] = b; // B
-    }
-    srcFormat = GL_RGB;
-  }
-  // 3. Handle 16-bit SuperTiles (Assuming input is 1555 REV / ABGR)
-  // We convert this to standard GL_UNSIGNED_SHORT_5_5_5_1 (RGBA) for GLES
-  if (dataType == 0x8366) // GL_UNSIGNED_SHORT_1_5_5_5_REV
-  {
-    uint16_t *pixels = (uint16_t *)imageMemory;
-    int numPixels = width * height;
-
-    for (int i = 0; i < numPixels; i++) {
-      uint16_t p = pixels[i];
-
-      // Extract components from 1555 REV (Input is likely Mac ARGB 1555)
-      // A(bit 15) R(14-10) G(9-5) B(4-0)
-      uint16_t a = (p >> 15) & 0x01;
-      uint16_t r = (p >> 10) & 0x1F;
-      uint16_t g = (p >> 5) & 0x1F;
-      uint16_t b = (p >> 0) & 0x1F;
-
-      // Pack into 5551 (RGBA)
-      // R(15-11) G(10-6) B(5-1) A(0)
-      uint16_t newP = (r << 11) | (g << 6) | (b << 1) | a;
-
-      pixels[i] = newP;
-    }
-
-    dataType = 0x8034; // GL_UNSIGNED_SHORT_5_5_5_1
-    srcFormat = GL_RGBA;
-  }
-
-  // Force internal format to match
-  destFormat = srcFormat;
-#endif
-
-  if (!(gLoadTextureFlags & kLoadTextureFlags_NoGammaFix)) {
-    OGL_FixTextureGamma(imageMemory, width, height, srcFormat, dataType);
-  }
-
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   glTexImage2D(GL_TEXTURE_2D,
-               0,            // mipmap level
-               destFormat,   // format in OpenGL
-               width,        // width in pixels
-               height,       // height in pixels
-               0,            // border
-               srcFormat,    // what my format is
-               dataType,     // size of each r,g,b
-               imageMemory); // pointer to the actual texture pixels
+               0,                // mipmap level
+               GL_RGBA8,         // ES 3.0 & Core GL sized internal format
+               width,            // width in pixels
+               height,           // height in pixels
+               0,                // border
+               GL_RGBA,          // upload format
+               GL_UNSIGNED_BYTE, // upload type
+               rgba8);           // converted RGBA8 pixels
 
-  /* SEE IF RAN OUT OF MEMORY WHILE COPYING TO OPENGL */
+  SDL_free(rgba8);
 
   if (OGL_CheckError())
     DoFatalAlert("OGL_TextureMap_Load: glTexImage2D failed!");
@@ -1000,7 +1398,7 @@ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
 
   OGL_Texture_SetOpenGLTexture(textureName);
 
-  return (textureName);
+  return textureName;
 }
 
 /***************** OGL TEXTUREMAP LOAD FROM PNG/JPG **********************/
@@ -1020,37 +1418,22 @@ GLuint OGL_TextureMap_LoadImageFile(const char *path, int *outWidth,
   GAME_ASSERT(imageFileLength <= INT32_MAX); // stb_image takes an int length
 
   pixelData = (uint8_t *)stbi_load_from_memory((const stbi_uc *)imageFileData,
-                                               (int)imageFileLength, &width, &height,
-                                               NULL, 4);
+                                               (int)imageFileLength, &width,
+                                               &height, NULL, 4);
   GAME_ASSERT(pixelData);
 
   SafeDisposePtr(imageFileData);
   imageFileData = NULL;
 
-  /* PRE-PROCESS IMAGE */
-
-  int internalFormat = GL_RGBA;
-
-#if 0
-	if (flags & kLoadTextureFlags_KeepOriginalAlpha)
-	{
-		internalFormat = GL_RGBA;
-	}
-	else
-	{
-		internalFormat = GL_RGB;
-	}
-#endif
-
   /* LOAD TEXTURE */
 
   GLuint glTextureName = OGL_TextureMap_Load(pixelData, width, height, GL_RGBA,
-                                             internalFormat, GL_UNSIGNED_BYTE);
+                                             GL_RGBA, GL_UNSIGNED_BYTE);
   GAME_ASSERT(!OGL_CheckError());
 
   /* CLEAN UP */
 
-  SafeDisposePtr(pixelData);
+  stbi_image_free(pixelData);
 
   if (outWidth)
     *outWidth = width;
@@ -1061,23 +1444,49 @@ GLuint OGL_TextureMap_LoadImageFile(const char *path, int *outWidth,
 }
 
 /****************** OGL: TEXTURE SET OPENGL TEXTURE **************************/
-//
-// Sets the current OpenGL texture using glBindTexture et.al. so any textured
-// triangles will use it.
-//
 
 void OGL_Texture_SetOpenGLTexture(GLuint textureName) {
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  if (OGL_CheckError())
-    DoFatalAlert("OGL_Texture_SetOpenGLTexture: glPixelStorei failed!");
+  if (gBoundTexture != textureName) {
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, textureName);
+    gBoundTexture = textureName;
+  }
+  OGL_SetTexturing(true);
+}
 
-  glBindTexture(GL_TEXTURE_2D, textureName);
-  if (OGL_CheckError())
-    DoFatalAlert("OGL_Texture_SetOpenGLTexture: glBindTexture failed!");
+void OGL_SetTextureWrap(GLenum wrapS, GLenum wrapT) {
+  if (gBoundTexture == 0)
+    return;
 
-  glGetError();
+  OGLTexWrapCacheEntry *entry =
+      &gTexWrapCache[gBoundTexture % TEX_WRAP_CACHE_SIZE];
+  if (entry->tex != gBoundTexture || entry->wrapS != wrapS) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLint)wrapS);
+  }
+  if (entry->tex != gBoundTexture || entry->wrapT != wrapT) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLint)wrapT);
+  }
+  entry->tex = gBoundTexture;
+  entry->wrapS = wrapS;
+  entry->wrapT = wrapT;
+}
 
-  glEnable(GL_TEXTURE_2D);
+void OGL_DeleteTextures(GLsizei count, const GLuint *textures) {
+  if (count <= 0 || !textures)
+    return;
+
+  for (GLsizei i = 0; i < count; i++) {
+    GLuint tex = textures[i];
+    if (tex == 0)
+      continue;
+    if (gBoundTexture == tex)
+      gBoundTexture = 0;
+    OGLTexWrapCacheEntry *entry = &gTexWrapCache[tex % TEX_WRAP_CACHE_SIZE];
+    if (entry->tex == tex)
+      entry->tex = 0;
+  }
+
+  glDeleteTextures(count, textures);
 }
 
 #pragma mark -
@@ -1086,9 +1495,6 @@ void OGL_Texture_SetOpenGLTexture(GLuint textureName) {
 
 void OGL_MoveCameraFromTo(float fromDX, float fromDY, float fromDZ, float toDX,
                           float toDY, float toDZ, int camNum) {
-
-  /* SET CAMERA COORDS */
-
   gGameView->cameraPlacement[camNum].cameraLocation.x += fromDX;
   gGameView->cameraPlacement[camNum].cameraLocation.y += fromDY;
   gGameView->cameraPlacement[camNum].cameraLocation.z += fromDZ;
@@ -1129,14 +1535,7 @@ void OGL_UpdateCameraFromToUp(OGLPoint3D *from, OGLPoint3D *to, OGLVector3D *up,
   UpdateListenerLocation();
 }
 
-/************** OGL: CAMERA SET PLACEMENT & UPDATE MATRICES
- * **********************/
-//
-// This is called by OGL_DrawScene to initialize all of the view matrices,
-// and to extract the current view matrices used for culling et.al.
-//
-// Assumes gCurrentAspectRatio is set!
-//
+/************** OGL: CAMERA SET PLACEMENT & UPDATE MATRICES ***************/
 
 void OGL_Camera_SetPlacementAndUpdateMatrices(int camNum) {
   OGLLightDefType *lights;
@@ -1158,20 +1557,19 @@ void OGL_Camera_SetPlacementAndUpdateMatrices(int camNum) {
 
   OGL_SetProjection(kProjectionType3D);
 
-  /* UPDATE LIGHT POSITIONS */
+  /* UPDATE EYE-SPACE LIGHT DIRECTIONS */
 
-  lights = &gGameView->lightList; // point to light list
+  lights = &gGameView->lightList;
+  gNumFillLights = lights->numFillLights;
   for (int i = 0; i < lights->numFillLights; i++) {
-    GLfloat lightVec[4];
-
-    lightVec[0] =
-        -lights->fillDirection[i].x; // negate vector because OGL is stupid
-    lightVec[1] = -lights->fillDirection[i].y;
-    lightVec[2] = -lights->fillDirection[i].z;
-    lightVec[3] =
-        0; // when w==0, this is a directional light, if 1 then point light
-    glLightfv(GL_LIGHT0 + i, GL_POSITION, lightVec);
+    OGLVector3D towardLight = {
+        -lights->fillDirection[i].x,
+        -lights->fillDirection[i].y,
+        -lights->fillDirection[i].z,
+    };
+    OGL_TransformDirectionEye(&gState.modelView, &towardLight, gLightDirEye[i]);
   }
+  gDirtyLights = true;
 
   /* GET VARIOUS CAMERA MATRICES */
 
@@ -1199,124 +1597,334 @@ GLenum _OGL_CheckError(const char *file, const int line) {
 
 #pragma mark -
 
-/********************* PUSH STATE **************************/
+/********************* PUSH / POP STATE **************************/
 
 void OGL_PushState(void) {
-  int i;
-
-  /* PUSH MATRIES WITH OPENGL */
-
-  glMatrixMode(GL_MODELVIEW);
-  glPushMatrix();
-  glMatrixMode(GL_PROJECTION);
-  glPushMatrix();
-
-  glMatrixMode(GL_MODELVIEW); // in my code, I keep modelview matrix as the
-                              // currently active one all the time.
-
-  /* SAVE OTHER INFO */
-
-  i = gStateStackIndex++; // get stack index and increment
-
+  int i = gStateStackIndex++;
   if (i >= STATE_STACK_SIZE)
     DoFatalAlert("OGL_PushState: stack overflow");
 
-  gStateStack_Lighting[i] = gMyState_Lighting;
-  gStateStack_CullFace[i] = glIsEnabled(GL_CULL_FACE);
-  gStateStack_DepthTest[i] = glIsEnabled(GL_DEPTH_TEST);
-  gStateStack_Normalize[i] = glIsEnabled(GL_NORMALIZE);
-  gStateStack_Texture2D[i] = glIsEnabled(GL_TEXTURE_2D);
-  gStateStack_Fog[i] = glIsEnabled(GL_FOG);
-  gStateStack_AlphaTest[i] = glIsEnabled(GL_ALPHA_TEST);
-  gStateStack_Blend[i] = glIsEnabled(GL_BLEND);
-  gStateStack_ProjectionType[i] = gMyState_ProjectionType;
-
-  glGetFloatv(GL_CURRENT_COLOR, &gStateStack_Color[i][0]);
-
-  glGetIntegerv(GL_BLEND_SRC, &gStateStack_BlendSrc[i]);
-  glGetIntegerv(GL_BLEND_DST, &gStateStack_BlendDst[i]);
-  glGetBooleanv(GL_DEPTH_WRITEMASK, &gStateStack_DepthMask[i]);
+  gStateStack[i] = gState;
 }
 
-/********************* POP STATE **************************/
-
 void OGL_PopState(void) {
-  int i;
-
-  /* RETREIVE OPENGL MATRICES */
-
-  glMatrixMode(GL_PROJECTION);
-  glPopMatrix();
-  glMatrixMode(GL_MODELVIEW);
-  glPopMatrix();
-
-  /* GET OTHER INFO */
-
-  i = --gStateStackIndex; // dec stack index
-
+  int i = --gStateStackIndex;
   if (i < 0)
     DoFatalAlert("OGL_PopState: stack underflow!");
 
-  if (gStateStack_Lighting[i])
-    OGL_EnableLighting();
-  else
-    OGL_DisableLighting();
-
-  if (gStateStack_CullFace[i])
-    glEnable(GL_CULL_FACE);
-  else
-    glDisable(GL_CULL_FACE);
-
-  if (gStateStack_DepthTest[i])
-    glEnable(GL_DEPTH_TEST);
-  else
-    glDisable(GL_DEPTH_TEST);
-
-  if (gStateStack_Normalize[i])
-    glEnable(GL_NORMALIZE);
-  else
-    glDisable(GL_NORMALIZE);
-
-  if (gStateStack_Texture2D[i])
-    glEnable(GL_TEXTURE_2D);
-  else
-    glDisable(GL_TEXTURE_2D);
-
-  if (gStateStack_Blend[i])
-    glEnable(GL_BLEND);
-  else
-    glDisable(GL_BLEND);
-
-  if (gStateStack_Fog[i])
-    glEnable(GL_FOG);
-  else
-    glDisable(GL_FOG);
-
-  if (gStateStack_AlphaTest[i])
-    glEnable(GL_ALPHA_TEST);
-  else
-    glDisable(GL_ALPHA_TEST);
-
-  glDepthMask(gStateStack_DepthMask[i]);
-  glBlendFunc(gStateStack_BlendSrc[i], gStateStack_BlendDst[i]);
-
-  glColor4fv(&gStateStack_Color[i][0]);
-
-  gMyState_ProjectionType = gStateStack_ProjectionType[i];
+  gState = gStateStack[i];
+  gMyState_Lighting = gState.lighting;
+  gMyState_ProjectionType = gState.projectionType;
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
 }
 
-/******************* OGL ENABLE LIGHTING ****************************/
+/******************* STATE SETTERS ****************************/
 
 void OGL_EnableLighting(void) {
   gMyState_Lighting = true;
-  glEnable(GL_LIGHTING);
+  gState.lighting = true;
 }
-
-/******************* OGL DISABLE LIGHTING ****************************/
 
 void OGL_DisableLighting(void) {
   gMyState_Lighting = false;
-  glDisable(GL_LIGHTING);
+  gState.lighting = false;
+}
+
+void OGL_SetColor(float r, float g, float b, float a) {
+  gState.color[0] = r;
+  gState.color[1] = g;
+  gState.color[2] = b;
+  gState.color[3] = a;
+}
+
+void OGL_SetColor4fv(const float color[4]) {
+  gState.color[0] = color[0];
+  gState.color[1] = color[1];
+  gState.color[2] = color[2];
+  gState.color[3] = color[3];
+}
+
+void OGL_SetCullFace(Boolean enabled) { gState.cullFace = enabled; }
+
+void OGL_SetDepthTest(Boolean enabled) { gState.depthTest = enabled; }
+
+void OGL_SetDepthMask(Boolean enabled) { gState.depthMask = enabled; }
+
+void OGL_SetNormalize(Boolean enabled) { gState.normalize = enabled; }
+
+void OGL_SetTexturing(Boolean enabled) { gState.texturing = enabled; }
+
+void OGL_SetBlend(Boolean enabled) { gState.blend = enabled; }
+
+void OGL_SetBlendFunc(GLenum src, GLenum dst) {
+  gState.blendSrc = src;
+  gState.blendDst = dst;
+}
+
+void OGL_SetAlphaTest(Boolean enabled) { gState.alphaTest = enabled; }
+
+void OGL_SetAlphaTestMode(OGLAlphaTestMode mode) { gState.alphaMode = mode; }
+
+/******************* MATRIX STACK OPERATIONS ****************************/
+
+void OGL_Matrix_LoadIdentity(void) {
+  OGLMatrix4x4_SetIdentity(&gState.modelView);
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+}
+
+void OGL_Matrix_Load(const OGLMatrix4x4 *m) {
+  gState.modelView = *m;
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+}
+
+void OGL_Matrix_Mult(const OGLMatrix4x4 *m) {
+  OGL_Matrix_PostMultiply(&gState.modelView, m);
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+}
+
+void OGL_Matrix_Translate(float x, float y, float z) {
+  OGLMatrix4x4 t;
+  OGLMatrix4x4_SetTranslate(&t, x, y, z);
+  OGL_Matrix_PostMultiply(&gState.modelView, &t);
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+}
+
+void OGL_Matrix_Scale(float x, float y, float z) {
+  OGLMatrix4x4 s;
+  OGLMatrix4x4_SetScale(&s, x, y, z);
+  OGL_Matrix_PostMultiply(&gState.modelView, &s);
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+}
+
+void OGL_Matrix_RotateZ(float degrees) {
+  OGLMatrix4x4 r;
+  OGLMatrix4x4_SetRotate_Z(&r, degrees * (PI / 180.0f));
+  OGL_Matrix_PostMultiply(&gState.modelView, &r);
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
+}
+
+/******************* DRAW SUBMISSIONS ****************************/
+
+void OGL_DrawVertexArray(const OGLPoint3D *points, const OGLVector3D *normals,
+                         const OGLTextureCoord *uvs,
+                         const OGLColorRGBA *colorsFloat,
+                         const OGLColorRGBA_Byte *colorsByte, int numPoints,
+                         const GLuint *indices, int numIndices) {
+  if (!points || !indices || numPoints <= 0 || numIndices <= 0)
+    return;
+
+  Boolean hasNormal = (normals != NULL) && gState.lighting;
+  Boolean hasUV = (uvs != NULL) && gState.texturing;
+  Boolean hasColorFloat = (colorsFloat != NULL) && gState.lighting;
+  Boolean hasColorByte = (colorsByte != NULL) && !gState.lighting;
+  Boolean useVertexColor = hasColorFloat || hasColorByte;
+
+  size_t posBytes = (size_t)numPoints * sizeof(OGLPoint3D);
+  size_t normBytes = hasNormal ? (size_t)numPoints * sizeof(OGLVector3D) : 0;
+  size_t uvBytes = hasUV ? (size_t)numPoints * sizeof(OGLTextureCoord) : 0;
+  size_t colBytes =
+      hasColorFloat  ? (size_t)numPoints * sizeof(OGLColorRGBA)
+      : hasColorByte ? (size_t)numPoints * sizeof(OGLColorRGBA_Byte)
+                     : 0;
+
+  // Check if all attribute arrays fit without wrapping mid-draw.
+  size_t totalVertBytes = posBytes + normBytes + uvBytes + colBytes + 64u;
+  size_t alignedStart = (gStreamVBOOffset + 15u) & ~((size_t)15u);
+  if (alignedStart + totalVertBytes > gStreamVBOCapacity) {
+    if (totalVertBytes > gStreamVBOCapacity) {
+      size_t newCap = gStreamVBOCapacity ? gStreamVBOCapacity : 65536u;
+      while (newCap < totalVertBytes)
+        newCap *= 2u;
+      gStreamVBOCapacity = newCap;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, gStreamVBO);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gStreamVBOCapacity, NULL,
+                 GL_STREAM_DRAW);
+    gStreamVBOOffset = 0;
+  }
+
+  size_t posOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
+                               &gStreamVBOCapacity, points, posBytes);
+  size_t normOff = 0;
+  if (hasNormal) {
+    normOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
+                           &gStreamVBOCapacity, normals, normBytes);
+  }
+  size_t uvOff = 0;
+  if (hasUV) {
+    uvOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
+                         &gStreamVBOCapacity, uvs, uvBytes);
+  }
+  size_t colOff = 0;
+  if (hasColorFloat) {
+    colOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
+                          &gStreamVBOCapacity, colorsFloat, colBytes);
+  } else if (hasColorByte) {
+    colOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
+                          &gStreamVBOCapacity, colorsByte, colBytes);
+  }
+
+  size_t idxBytes = (size_t)numIndices * sizeof(GLuint);
+  size_t idxOff =
+      StreamUpload(GL_ELEMENT_ARRAY_BUFFER, gStreamEBO, &gStreamEBOOffset,
+                   &gStreamEBOCapacity, indices, idxBytes);
+
+  SetAttribEnabled(kAttribLocation_Position, true);
+  glVertexAttribPointer(kAttribLocation_Position, 3, GL_FLOAT, GL_FALSE, 0,
+                        (const void *)(uintptr_t)posOff);
+
+  if (hasNormal) {
+    SetAttribEnabled(kAttribLocation_Normal, true);
+    glVertexAttribPointer(kAttribLocation_Normal, 3, GL_FLOAT, GL_FALSE, 0,
+                          (const void *)(uintptr_t)normOff);
+  } else {
+    SetAttribEnabled(kAttribLocation_Normal, false);
+  }
+
+  if (hasUV) {
+    SetAttribEnabled(kAttribLocation_TexCoord, true);
+    glVertexAttribPointer(kAttribLocation_TexCoord, 2, GL_FLOAT, GL_FALSE, 0,
+                          (const void *)(uintptr_t)uvOff);
+  } else {
+    SetAttribEnabled(kAttribLocation_TexCoord, false);
+    glVertexAttrib2f(kAttribLocation_TexCoord, 0.0f, 0.0f);
+  }
+
+  if (hasColorFloat) {
+    SetAttribEnabled(kAttribLocation_Color, true);
+    glVertexAttribPointer(kAttribLocation_Color, 4, GL_FLOAT, GL_FALSE, 0,
+                          (const void *)(uintptr_t)colOff);
+  } else if (hasColorByte) {
+    SetAttribEnabled(kAttribLocation_Color, true);
+    glVertexAttribPointer(kAttribLocation_Color, 4, GL_UNSIGNED_BYTE, GL_TRUE,
+                          0, (const void *)(uintptr_t)colOff);
+  } else {
+    SetAttribEnabled(kAttribLocation_Color, false);
+  }
+
+  OGL_FlushDrawState(hasNormal, useVertexColor);
+
+  glDrawElements(GL_TRIANGLES, numIndices, GL_UNSIGNED_INT,
+                 (const void *)(uintptr_t)idxOff);
+}
+
+static void EnsureQuadIndices(int numQuads) {
+  if (numQuads <= gQuadIndexCapacity)
+    return;
+
+  int newCap = gQuadIndexCapacity ? gQuadIndexCapacity : 256;
+  while (newCap < numQuads)
+    newCap *= 2;
+
+  GLuint *buf =
+      (GLuint *)SDL_realloc(gQuadIndices, (size_t)newCap * 6u * sizeof(GLuint));
+  if (!buf)
+    DoFatalAlert("OGL: out of memory for quad index buffer");
+
+  for (int q = gQuadIndexCapacity; q < newCap; q++) {
+    GLuint base = (GLuint)(q * 4);
+    buf[q * 6 + 0] = base + 0;
+    buf[q * 6 + 1] = base + 1;
+    buf[q * 6 + 2] = base + 2;
+    buf[q * 6 + 3] = base + 0;
+    buf[q * 6 + 4] = base + 2;
+    buf[q * 6 + 5] = base + 3;
+  }
+
+  gQuadIndices = buf;
+  gQuadIndexCapacity = newCap;
+}
+
+void OGL_DrawQuads(const OGLImmediateVertex *verts, int numQuads,
+                   Boolean useVertexColor) {
+  if (!verts || numQuads <= 0)
+    return;
+
+  EnsureQuadIndices(numQuads);
+
+  size_t vertBytes = (size_t)numQuads * 4u * sizeof(OGLImmediateVertex);
+  size_t idxBytes = (size_t)numQuads * 6u * sizeof(GLuint);
+
+  size_t vertOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
+                                &gStreamVBOCapacity, verts, vertBytes);
+  size_t idxOff =
+      StreamUpload(GL_ELEMENT_ARRAY_BUFFER, gStreamEBO, &gStreamEBOOffset,
+                   &gStreamEBOCapacity, gQuadIndices, idxBytes);
+
+  GLsizei stride = (GLsizei)sizeof(OGLImmediateVertex);
+
+  SetAttribEnabled(kAttribLocation_Position, true);
+  glVertexAttribPointer(kAttribLocation_Position, 3, GL_FLOAT, GL_FALSE, stride,
+                        (const void *)(uintptr_t)(vertOff +
+                                                  offsetof(OGLImmediateVertex, x)));
+
+  SetAttribEnabled(kAttribLocation_Normal, false);
+
+  if (gState.texturing) {
+    SetAttribEnabled(kAttribLocation_TexCoord, true);
+    glVertexAttribPointer(kAttribLocation_TexCoord, 2, GL_FLOAT, GL_FALSE,
+                          stride,
+                          (const void *)(uintptr_t)(vertOff +
+                                                    offsetof(OGLImmediateVertex, u)));
+  } else {
+    SetAttribEnabled(kAttribLocation_TexCoord, false);
+    glVertexAttrib2f(kAttribLocation_TexCoord, 0.0f, 0.0f);
+  }
+
+  if (useVertexColor) {
+    SetAttribEnabled(kAttribLocation_Color, true);
+    glVertexAttribPointer(kAttribLocation_Color, 4, GL_FLOAT, GL_FALSE, stride,
+                          (const void *)(uintptr_t)(vertOff +
+                                                    offsetof(OGLImmediateVertex, r)));
+  } else {
+    SetAttribEnabled(kAttribLocation_Color, false);
+  }
+
+  OGL_FlushDrawState(false, useVertexColor);
+
+  glDrawElements(GL_TRIANGLES, numQuads * 6, GL_UNSIGNED_INT,
+                 (const void *)(uintptr_t)idxOff);
+}
+
+void OGL_DrawLines(const OGLImmediateVertex *verts, int numVerts, GLenum mode,
+                   Boolean useVertexColor) {
+  if (!verts || numVerts <= 0)
+    return;
+
+  size_t vertBytes = (size_t)numVerts * sizeof(OGLImmediateVertex);
+  size_t vertOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
+                                &gStreamVBOCapacity, verts, vertBytes);
+
+  GLsizei stride = (GLsizei)sizeof(OGLImmediateVertex);
+
+  SetAttribEnabled(kAttribLocation_Position, true);
+  glVertexAttribPointer(kAttribLocation_Position, 3, GL_FLOAT, GL_FALSE, stride,
+                        (const void *)(uintptr_t)(vertOff +
+                                                  offsetof(OGLImmediateVertex, x)));
+
+  SetAttribEnabled(kAttribLocation_Normal, false);
+  SetAttribEnabled(kAttribLocation_TexCoord, false);
+  glVertexAttrib2f(kAttribLocation_TexCoord, 0.0f, 0.0f);
+
+  if (useVertexColor) {
+    SetAttribEnabled(kAttribLocation_Color, true);
+    glVertexAttribPointer(kAttribLocation_Color, 4, GL_FLOAT, GL_FALSE, stride,
+                          (const void *)(uintptr_t)(vertOff +
+                                                    offsetof(OGLImmediateVertex, r)));
+  } else {
+    SetAttribEnabled(kAttribLocation_Color, false);
+  }
+
+  OGL_FlushDrawState(false, useVertexColor);
+
+  glDrawArrays(mode, 0, numVerts);
 }
 
 #pragma mark -
@@ -1390,15 +1998,6 @@ static void InitDebugText(void) {
 #pragma mark -
 
 /***************** UPDATE 2D LOGICAL SIZE *******************/
-//
-// Compute logical width & height for UI elements.
-//
-// This allows positioning UI elements as if we were working with a 640x480
-// screen, regardless of the actual dimensions of the viewport. If the window is
-// too narrow, the UI will be squashed to fit horizontally.
-//
-// gCurrentAspectRatio must be set prior to calling this function!
-//
 
 void OGL_UpdatePaneLogicalSize(Byte whichPane) {
   float referenceHeight;
@@ -1475,33 +2074,24 @@ void OGL_SetProjection(int projectionType) {
 
   switch (projectionType) {
   case kProjectionType3D:
-    glMatrixMode(GL_PROJECTION);
-    glLoadMatrixf((const GLfloat *)&gViewToFrustumMatrix.value[0]);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadMatrixf((const GLfloat *)&gLocalToViewMatrix.value[0]);
+    gState.projection = gViewToFrustumMatrix;
+    gState.modelView = gLocalToViewMatrix;
     break;
 
   case kProjectionType2DNDC:
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    OGLMatrix4x4_SetIdentity(&gState.projection);
+    OGLMatrix4x4_SetIdentity(&gState.modelView);
     break;
 
   case kProjectionType2DOrthoFullRect:
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(0, lw, lh, 0, 0, 1);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    OGL_BuildOrthoMatrix(&gState.projection, 0.0f, lw, lh, 0.0f, 0.0f, 1.0f);
+    OGLMatrix4x4_SetIdentity(&gState.modelView);
     break;
 
   case kProjectionType2DOrthoCentered:
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(-lw * .5f, lw * .5f, lh * .5f, -lh * .5f, 0, 1);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    OGL_BuildOrthoMatrix(&gState.projection, -lw * 0.5f, lw * 0.5f, lh * 0.5f,
+                         -lh * 0.5f, 0.0f, 1.0f);
+    OGLMatrix4x4_SetIdentity(&gState.modelView);
     break;
 
   default:
@@ -1509,5 +2099,8 @@ void OGL_SetProjection(int projectionType) {
     break;
   }
 
+  gState.projectionType = projectionType;
   gMyState_ProjectionType = projectionType;
+  gDirtyMatrices = true;
+  gDirtyNormalMatrix = true;
 }

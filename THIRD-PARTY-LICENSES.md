@@ -256,10 +256,10 @@ headers not compiled on every runner. Its distinct licensed material includes:
 
 - Mesa-derived OpenGL declarations in `include/SDL3/SDL_opengl.h` (MIT; Brian
   Paul and VMware). The corresponding MIT notice is reproduced in the
-  Mesa-derived gl4es section below.
+  Mesa OpenGL header notice section below.
 - Khronos OpenGL/OpenGL ES declarations (MIT) and EGL/Vulkan/video declarations
   (Apache-2.0) in `include/SDL3` and `src/video/khronos`. The MIT notice is
-  reproduced in the Khronos gl4es section below, and the Apache-2.0 text is
+  reproduced in the Khronos OpenGL header notice section below, and the Apache-2.0 text is
   reproduced in the PCG section below.
 - Microsoft Direct3D 12 declarations under `src/video/directx` (MIT;
   Microsoft Corporation).
@@ -646,46 +646,11 @@ signature of Ty Coon, 1 April 1990
 Ty Coon, President of Vice
 That's all there is to it!
 
-## gl4es
+## Shared OpenGL / Khronos header notices (referenced by SDL3)
 
-Source fork: https://github.com/jm2/gl4es
+### Mesa OpenGL header notice
 
-Upstream project: https://github.com/ptitSeb/gl4es
-
-Repository path: `extern/gl4es`
-
-License: MIT
-
-Copyright (c) 2016-2018 Sebastien Chevalier
-Copyright (c) 2013-2016 Ryan Hileman
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-### Additional material included in gl4es
-
-gl4es incorporates code and API headers with their own compatible terms. The
-notices below accompany that material.
-
-#### Mesa-derived headers and evaluator code
-
-Repository paths include `extern/gl4es/include/GL/gl.h` and
-`extern/gl4es/src/gl/math`.
+Repository paths include `extern/SDL3/include/SDL3/SDL_opengl.h`.
 
 Copyright (C) 1995-1998 Brian Paul
 
@@ -712,10 +677,9 @@ PAUL BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-#### Khronos API headers
+### Khronos OpenGL header notice
 
-Repository paths include `extern/gl4es/include/EGL`, `include/GLES`,
-`include/KHR`, and several headers under `include/GL`.
+Repository paths include `extern/SDL3/include/SDL3` and `extern/SDL3/src/video/khronos`.
 
 Copyright (c) 2007-2010 The Khronos Group Inc.
 
@@ -744,148 +708,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE MATERIALS OR THE USE OR OTHER DEALINGS IN THE
 MATERIALS.
-
-#### DRI interface header
-
-Repository path: `extern/gl4es/include/GL/internal/dri_interface.h`
-
-Copyright 1998-1999 Precision Insight, Inc., Cedar Park, Texas.
-
-Copyright 2007-2008 Red Hat, Inc.
-
-(C) Copyright IBM Corporation 2004
-
-All Rights Reserved.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation on the
-rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
-sell copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice (including the next
-paragraph) shall be included in all copies or substantial portions of the
-Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDERS AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
-OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
-IN THE SOFTWARE.
-
-#### khash
-
-Repository path: `extern/gl4es/include/khash.h`
-
-Copyright (c) 2008, 2009, 2011 by Attractive Chaos
-<attractor@live.co.uk>
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-#### DXT texture decompression
-
-Repository path: `extern/gl4es/src/gl/decompress.c`
-
-Copyright (c) 2012, Matthäus G. "Anteru" Chajdas
-
-Copyright (C) 2009 Benjamin Dobell, Glass Echidna
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-#### SGI Free Software License B 2.0
-
-Repository paths include `extern/gl4es/include/GL/glu.h` and the OpenGL ES
-headers under `extern/gl4es/include/GLES`.
-
-SGI FREE SOFTWARE LICENSE B (Version 2.0, Sept. 18, 2008)
-
-Copyright (C) 1991-2000 Silicon Graphics, Inc. All Rights Reserved.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice including the dates of first publication and
-either this permission notice or a reference to
-http://oss.sgi.com/projects/FreeB/ shall be included in all copies or
-substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
-SILICON GRAPHICS, INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the name of Silicon Graphics, Inc. shall
-not be used in advertising or otherwise to promote the sale, use or other
-dealings in this Software without prior written authorization from Silicon
-Graphics, Inc.
-
-#### stb_dxt
-
-Repository path: `extern/gl4es/src/gl/stb_dxt_104.h`
-
-Authors: Fabian "ryg" Giesen and Sean Barrett
-
-License: public domain
-
-### gl4es source-only license inventory
-
-The following files are present in the recursive source archive but are not
-compiled into the official Android or Apple gl4es libraries. gl4es is not part
-of the desktop binaries.
-
-- `extern/gl4es/include/GL/glu_mangle.h` is licensed under the GNU Library
-  General Public License version 2 or later (`LGPL-2.0-or-later`). The complete
-  version 2 text is in `LICENSES/LGPL-2.0-or-later.txt`.
-- `extern/gl4es/bc_cat.h` is licensed under the GNU General Public License
-  version 2 only (`GPL-2.0-only`). The complete text is in
-  `LICENSES/GPL-2.0-only.txt`.
-- `extern/gl4es/debian/*` is licensed under the GNU General Public License
-  version 2 or later (`GPL-2.0-or-later`), as recorded in
-  `extern/gl4es/debian/copyright`. The version 2 text is in
-  `LICENSES/GPL-2.0-only.txt`.
-
-The per-file copyright notices remain with each of these source files.
 
 ## Build tooling distributed with the source
 

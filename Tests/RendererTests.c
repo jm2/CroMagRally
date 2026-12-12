@@ -1,0 +1,254 @@
+#include "game.h"
+#include "ogl_renderer_math.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); \
+      exit(EXIT_FAILURE);                                                      \
+    }                                                                          \
+  } while (0)
+
+#define CHECK_NEAR(a, b, eps) CHECK(fabsf((a) - (b)) <= (eps))
+
+// Stubs referenced by 3DMath.c
+OGLSetupOutputType *gGameView = NULL;
+OGLMatrix4x4 gLocalToFrustumMatrix;
+float gFramesPerSecondFrac = 1.0f / 60.0f;
+Boolean IsPointInTriangle(float x, float z, float x1, float z1, float x2,
+                          float z2, float x3, float z3) {
+  (void)x; (void)z; (void)x1; (void)z1; (void)x2; (void)z2; (void)x3; (void)z3;
+  return false;
+}
+void DoFatalAlert(const char *fmt, ...) {
+  (void)fmt;
+  exit(EXIT_FAILURE);
+}
+
+static void TransformPoint4(const OGLMatrix4x4 *m, float x, float y, float z,
+                            float out[4]) {
+  out[0] = m->value[M00] * x + m->value[M01] * y + m->value[M02] * z +
+           m->value[M03];
+  out[1] = m->value[M10] * x + m->value[M11] * y + m->value[M12] * z +
+           m->value[M13];
+  out[2] = m->value[M20] * x + m->value[M21] * y + m->value[M22] * z +
+           m->value[M23];
+  out[3] = m->value[M30] * x + m->value[M31] * y + m->value[M32] * z +
+           m->value[M33];
+}
+
+static void TestOrthoMatrix(void) {
+  OGLMatrix4x4 m;
+  float p[4];
+
+  // Matches kProjectionType2DOrthoFullRect: glOrtho(0, 640, 480, 0, 0, 1)
+  OGL_BuildOrthoMatrix(&m, 0.0f, 640.0f, 480.0f, 0.0f, 0.0f, 1.0f);
+  TransformPoint4(&m, 0.0f, 0.0f, 0.0f, p);
+  CHECK_NEAR(p[0], -1.0f, 1e-5f);
+  CHECK_NEAR(p[1], 1.0f, 1e-5f);
+  CHECK_NEAR(p[2], -1.0f, 1e-5f);
+  CHECK_NEAR(p[3], 1.0f, 1e-5f);
+
+  TransformPoint4(&m, 640.0f, 480.0f, -1.0f, p);
+  CHECK_NEAR(p[0], 1.0f, 1e-5f);
+  CHECK_NEAR(p[1], -1.0f, 1e-5f);
+  CHECK_NEAR(p[2], 1.0f, 1e-5f);
+
+  // Matches kProjectionType2DOrthoCentered: glOrtho(-320, 320, 240, -240, 0, 1)
+  OGL_BuildOrthoMatrix(&m, -320.0f, 320.0f, 240.0f, -240.0f, 0.0f, 1.0f);
+  TransformPoint4(&m, 0.0f, 0.0f, 0.0f, p);
+  CHECK_NEAR(p[0], 0.0f, 1e-5f);
+  CHECK_NEAR(p[1], 0.0f, 1e-5f);
+  CHECK_NEAR(p[2], -1.0f, 1e-5f);
+}
+
+static void TestMatrixPostMultiplyOrder(void) {
+  // OpenGL glTranslatef(10, 20, 0); glScalef(2, 3, 1); glRotatef(90, 0, 0, 1);
+  // Applied to point (1, 0, 0):
+  //   RotateZ(90°) -> (0, 1, 0)
+  //   Scale(2,3,1) -> (0, 3, 0)
+  //   Translate(10,20,0) -> (10, 23, 0)
+  OGLMatrix4x4 mv, t, s, r;
+  OGLMatrix4x4_SetIdentity(&mv);
+  OGLMatrix4x4_SetTranslate(&t, 10.0f, 20.0f, 0.0f);
+  OGLMatrix4x4_SetScale(&s, 2.0f, 3.0f, 1.0f);
+  OGLMatrix4x4_SetRotate_Z(&r, PI * 0.5f);
+
+  OGL_Matrix_PostMultiply(&mv, &t);
+  OGL_Matrix_PostMultiply(&mv, &s);
+  OGL_Matrix_PostMultiply(&mv, &r);
+
+  float p[4];
+  TransformPoint4(&mv, 1.0f, 0.0f, 0.0f, p);
+  CHECK_NEAR(p[0], 10.0f, 1e-4f);
+  CHECK_NEAR(p[1], 23.0f, 1e-4f);
+  CHECK_NEAR(p[2], 0.0f, 1e-4f);
+  CHECK_NEAR(p[3], 1.0f, 1e-4f);
+}
+
+static void TestNormalMatrix(void) {
+  // Non-uniform scale (2, 0.5, 4) -> inverse transpose is diag(0.5, 2.0, 0.25)
+  OGLMatrix4x4 mv;
+  OGLMatrix4x4_SetScale(&mv, 2.0f, 0.5f, 4.0f);
+  float n[9];
+  OGL_ComputeNormalMatrix(&mv, n);
+  CHECK_NEAR(n[0], 0.5f, 1e-5f);
+  CHECK_NEAR(n[4], 2.0f, 1e-5f);
+  CHECK_NEAR(n[8], 0.25f, 1e-5f);
+  CHECK_NEAR(n[1], 0.0f, 1e-5f);
+  CHECK_NEAR(n[3], 0.0f, 1e-5f);
+
+  // Reflection (-1, 1, 1) -> inverse transpose is (-1, 1, 1)
+  OGLMatrix4x4_SetScale(&mv, -1.0f, 1.0f, 1.0f);
+  OGL_ComputeNormalMatrix(&mv, n);
+  CHECK_NEAR(n[0], -1.0f, 1e-5f);
+  CHECK_NEAR(n[4], 1.0f, 1e-5f);
+  CHECK_NEAR(n[8], 1.0f, 1e-5f);
+
+  // Non-diagonal rotation + nonuniform scale: transformed normal must remain
+  // perpendicular to transformed tangents (catches accidental transpose).
+  OGLMatrix4x4 rx, rz, s;
+  OGLMatrix4x4_SetIdentity(&mv);
+  OGLMatrix4x4_SetRotate_X(&rx, 0.4f);
+  OGLMatrix4x4_SetRotate_Z(&rz, 0.6f);
+  OGLMatrix4x4_SetScale(&s, 2.0f, 0.5f, 4.0f);
+  OGL_Matrix_PostMultiply(&mv, &rx);
+  OGL_Matrix_PostMultiply(&mv, &rz);
+  OGL_Matrix_PostMultiply(&mv, &s);
+  OGL_ComputeNormalMatrix(&mv, n);
+
+  const float n0[3] = {1.0f, 2.0f, 3.0f};
+  const float tangents[2][3] = {
+      {-2.0f, 1.0f, 0.0f}, // dot(n0, t0) == 0
+      {0.0f, -3.0f, 2.0f}, // dot(n0, t1) == 0
+  };
+  // Column-major 3x3 normal transform: nOut = n * n0
+  float nOut[3] = {
+      n[0] * n0[0] + n[3] * n0[1] + n[6] * n0[2],
+      n[1] * n0[0] + n[4] * n0[1] + n[7] * n0[2],
+      n[2] * n0[0] + n[5] * n0[1] + n[8] * n0[2],
+  };
+  float nLenSq = nOut[0] * nOut[0] + nOut[1] * nOut[1] + nOut[2] * nOut[2];
+  CHECK(nLenSq > 1e-3f);
+  for (int ti = 0; ti < 2; ti++) {
+    const float *t = tangents[ti];
+    float tOut[3] = {
+        mv.value[M00] * t[0] + mv.value[M01] * t[1] + mv.value[M02] * t[2],
+        mv.value[M10] * t[0] + mv.value[M11] * t[1] + mv.value[M12] * t[2],
+        mv.value[M20] * t[0] + mv.value[M21] * t[1] + mv.value[M22] * t[2],
+    };
+    float dot = nOut[0] * tOut[0] + nOut[1] * tOut[1] + nOut[2] * tOut[2];
+    CHECK_NEAR(dot, 0.0f, 1e-4f);
+  }
+
+  // Tiny invertible nonuniform scale (det = 6e-15 < 1e-12): must invert
+  // accurately instead of falling back to the forward scale.
+  OGLMatrix4x4_SetScale(&mv, 1e-5f, 2e-5f, 3e-5f);
+  OGL_ComputeNormalMatrix(&mv, n);
+  CHECK(n[0] > 0.0f && n[4] > 0.0f && n[8] > 0.0f);
+  CHECK_NEAR(n[0] / n[4], 2.0f, 1e-4f);
+  CHECK_NEAR(n[0] / n[8], 3.0f, 1e-4f);
+
+  // Singular scale (0, 1, 1) -> finite fallback, no NaN
+  OGLMatrix4x4_SetScale(&mv, 0.0f, 1.0f, 1.0f);
+  OGL_ComputeNormalMatrix(&mv, n);
+  for (int i = 0; i < 9; i++)
+    CHECK(isfinite(n[i]));
+}
+
+static void TestLightDirectionTransform(void) {
+  // 90° rotation about Y maps (1, 0, 0) -> (0, 0, -1)
+  OGLMatrix4x4 mv;
+  OGLMatrix4x4_SetRotate_Y(&mv, PI * 0.5f);
+  OGLVector3D dir = {2.0f, 0.0f, 0.0f};
+  float eye[3];
+  OGL_TransformDirectionEye(&mv, &dir, eye);
+  CHECK_NEAR(eye[0], 0.0f, 1e-5f);
+  CHECK_NEAR(eye[1], 0.0f, 1e-5f);
+  CHECK_NEAR(eye[2], -1.0f, 1e-5f);
+}
+
+static void TestTextureConversion(void) {
+  uint8_t ramp8[256];
+  uint16_t ramp5[32];
+  float rampF[256];
+  OGL_InitGammaTables(ramp8, ramp5, rampF, 1.5);
+
+  CHECK(ramp8[0] == 0);
+  CHECK(ramp8[255] == 255);
+  CHECK(ramp8[128] > 128); // gamma 1.5 brightens midtones
+  CHECK(ramp5[0] == 0);
+  CHECK(ramp5[31] == 31);
+  CHECK(ramp5[16] > 16);
+
+  // 1. GL_RGB -> RGBA8 with gamma and opaque alpha
+  uint8_t rgb[3] = {64, 128, 255};
+  uint8_t out[4] = {0};
+  CHECK(OGL_ConvertTextureToRGBA8(rgb, 1, 1, GL_RGB, GL_RGB, GL_UNSIGNED_BYTE,
+                                  false, ramp8, ramp5, out));
+  CHECK(out[0] == ramp8[64] && out[1] == ramp8[128] && out[2] == 255 &&
+        out[3] == 255);
+
+  // 2. GL_BGR -> RGBA8 swaps R and B
+  uint8_t bgr[3] = {10, 20, 30};
+  CHECK(OGL_ConvertTextureToRGBA8(bgr, 1, 1, GL_BGR, GL_RGB, GL_UNSIGNED_BYTE,
+                                  true, ramp8, ramp5, out));
+  CHECK(out[0] == 30 && out[1] == 20 && out[2] == 10 && out[3] == 255);
+
+  // 3. GL_RGBA with GL_RGB dest forces alpha = 255 (e.g. Pillarbox / BoneCollage)
+  uint8_t rgba[4] = {100, 150, 200, 42};
+  CHECK(OGL_ConvertTextureToRGBA8(rgba, 1, 1, GL_RGBA, GL_RGB, GL_UNSIGNED_BYTE,
+                                  true, ramp8, ramp5, out));
+  CHECK(out[0] == 100 && out[1] == 150 && out[2] == 200 && out[3] == 255);
+
+  // 4. GL_RGBA with GL_RGBA dest preserves alpha
+  CHECK(OGL_ConvertTextureToRGBA8(rgba, 1, 1, GL_RGBA, GL_RGBA,
+                                  GL_UNSIGNED_BYTE, true, ramp8, ramp5, out));
+  CHECK(out[3] == 42);
+
+  // 5. GL_RGBA with GL_RGB5_A1 quantizes alpha to 1 bit
+  CHECK(OGL_ConvertTextureToRGBA8(rgba, 1, 1, GL_RGBA, GL_RGB5_A1,
+                                  GL_UNSIGNED_BYTE, true, ramp8, ramp5, out));
+  CHECK(out[3] == 0);
+  rgba[3] = 200;
+  CHECK(OGL_ConvertTextureToRGBA8(rgba, 1, 1, GL_RGBA, GL_RGB5_A1,
+                                  GL_UNSIGNED_BYTE, true, ramp8, ramp5, out));
+  CHECK(out[3] == 255);
+
+  // 6. GL_BGRA with gamma corrects R, G, B (not alpha)
+  uint8_t bgra[4] = {64, 128, 192, 77};
+  CHECK(OGL_ConvertTextureToRGBA8(bgra, 1, 1, GL_BGRA, GL_RGBA,
+                                  GL_UNSIGNED_BYTE, false, ramp8, ramp5, out));
+  CHECK(out[0] == ramp8[192] && out[1] == ramp8[128] && out[2] == ramp8[64] &&
+        out[3] == 77);
+
+  // 7. Terrain supertile 1555_REV -> RGBA8 with 5-bit gamma and opaque alpha
+  uint16_t p1555 = (uint16_t)((0u << 15) | (16u << 10) | (8u << 5) | 31u);
+  CHECK(OGL_ConvertTextureToRGBA8(&p1555, 1, 1, GL_BGRA, GL_RGB,
+                                  GL_UNSIGNED_SHORT_1_5_5_5_REV, false, ramp8,
+                                  ramp5, out));
+  uint16_t gr = ramp5[16];
+  uint16_t gg = ramp5[8];
+  CHECK(out[0] == (uint8_t)((gr << 3) | (gr >> 2)));
+  CHECK(out[1] == (uint8_t)((gg << 3) | (gg >> 2)));
+  CHECK(out[2] == 255);
+  CHECK(out[3] == 255);
+
+  // 8. Unsupported combination rejected cleanly
+  CHECK(!OGL_ConvertTextureToRGBA8(rgb, 1, 1, 0x9999, GL_RGBA, GL_UNSIGNED_BYTE,
+                                   true, ramp8, ramp5, out));
+}
+
+int main(void) {
+  TestOrthoMatrix();
+  TestMatrixPostMultiplyOrder();
+  TestNormalMatrix();
+  TestLightDirectionTransform();
+  TestTextureConversion();
+  printf("PASS: RendererTests\n");
+  return 0;
+}
