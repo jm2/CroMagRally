@@ -209,6 +209,17 @@ else()
 	message("Building SDL3 from source: " ${CMR_SDL_SOURCE_DIR})
 	add_subdirectory("${CMR_SDL_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/extern/SDL3" EXCLUDE_FROM_ALL)
 
+	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		# SDL3's dep_option(SDL_OPENGLES ... "NOT TVOS") forces SDL_OPENGLES=OFF on
+		# tvOS even when requested, leaving UIKit's EAGL OpenGL ES 2/3 backend unbuilt.
+		# Re-enable SDL_VIDEO_OPENGL_ES2 so UIKit_GL_CreateContext works on Apple TV.
+		foreach(_sdl_target SDL3-static SDL3-shared)
+			if(TARGET ${_sdl_target})
+				target_compile_definitions(${_sdl_target} PRIVATE SDL_VIDEO_OPENGL_ES2=1)
+			endif()
+		endforeach()
+	endif()
+
 	# SDL compiles every platform's backends; on Apple most of them preprocess to
 	# empty objects, and libtool warns about each one.
 	if(CMAKE_GENERATOR STREQUAL "Xcode" AND TARGET SDL3-static)

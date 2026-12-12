@@ -74,16 +74,26 @@ echo "=== Build complete! ==="
 APP_BUNDLE="$BUILD_DIR/$OUT_SUBDIR/CroMagRally.app"
 
 OTOOL_DEPS="$(otool -L "$APP_BUNDLE/CroMagRally")"
+if ! printf '%s\n' "$OTOOL_DEPS" | grep -q 'OpenGLES.framework'; then
+    echo "Error: tvOS binary is missing OpenGLES.framework linkage!" >&2
+    printf '%s\n' "$OTOOL_DEPS" >&2
+    exit 1
+fi
 if printf '%s\n' "$OTOOL_DEPS" | grep -q 'Metal.framework'; then
     echo "Error: tvOS binary unexpectedly links unused Metal.framework!" >&2
     printf '%s\n' "$OTOOL_DEPS" >&2
+    exit 1
+fi
+SDL3_LIB="$BUILD_DIR/extern/SDL3/$OUT_SUBDIR/libSDL3.a"
+if [ ! -f "$SDL3_LIB" ] || ! nm -gU "$SDL3_LIB" | grep -q '_UIKit_GL_CreateContext'; then
+    echo "Error: SDL3-static was built without UIKit OpenGL ES support on tvOS!" >&2
     exit 1
 fi
 if [ -e "$APP_BUNDLE/CroMagRally.icns" ]; then
     echo "Error: Desktop macOS CroMagRally.icns should not be bundled in tvOS app!" >&2
     exit 1
 fi
-echo "Verified tvOS linkage (OpenGLES only, Metal.framework and desktop .icns absent)."
+echo "Verified tvOS linkage (OpenGLES + SDL3 UIKit GLES present; Metal.framework and desktop .icns absent)."
 
 # Step 3 (optional): zip the UNSIGNED .app into a single versioned asset for distribution.
 # (A bare .app directory loses its wrapper when round-tripped through CI artifacts.)
