@@ -75,11 +75,13 @@ void TouchControls_ClearFingers(TouchControllerState *state) {
   if (!state)
     return;
   state->stickFingerActive = false;
+  state->stickTouchId = 0;
   state->stickFingerId = 0;
   state->stickX = 0.0f;
   state->stickY = 0.0f;
   memset(state->fingers, 0, sizeof(state->fingers));
   memset(state->controlPressed, 0, sizeof(state->controlPressed));
+  memset(state->latchedControlPressed, 0, sizeof(state->latchedControlPressed));
   memset(&state->output, 0, sizeof(state->output));
 }
 
@@ -115,10 +117,13 @@ bool TouchControls_IsDirectTouchDeviceAllowed(SDL_TouchID touchID,
       return false;
 
     static const char *const kBlockedSubstrings[] = {
-        "touchpad",    "trackpad",   "clickpad",    "steam",
-        "valve",       "dualsense",  "dualshock",   "playstation",
-        "controller",  "gamepad",    "joystick",    "stylus",
-        "eraser",      "mouse",      "intuos",      "bamboo",
+        "touchpad",            "trackpad",        "clickpad",
+        "steam",               "valve",           "dualsense",
+        "dualshock",           "playstation",     "wireless controller",
+        "game controller",     "pro controller",  "xbox",
+        "gamepad",             "joystick",        "stylus",
+        "eraser",              "mouse",           "intuos",
+        "bamboo",
     };
     const size_t numBlocked =
         sizeof(kBlockedSubstrings) / sizeof(kBlockedSubstrings[0]);
@@ -330,9 +335,32 @@ static void NormToLogical(const TouchLayout *layout, float normX, float normY,
   *outLy = (normY - 0.5f) * layout->logicalHeight;
 }
 
+static TouchControlId HitTestButton(const TouchLayout *layout, float lx,
+                                    float ly) {
+  int bestBtn = -1;
+  float bestDistSq = 1e30f;
+  for (int b = 0; b < layout->numButtons; b++) {
+    const TouchButtonSpec *btn = &layout->buttons[b];
+    float dx = lx - btn->cx;
+    float dy = ly - btn->cy;
+    float distSq = dx * dx + dy * dy;
+    if (distSq <= btn->hitRadius * btn->hitRadius && distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestBtn = b;
+    }
+  }
+  if (bestBtn >= 0) {
+    TouchControlId ctrl = layout->buttons[bestBtn].control;
+    if (ctrl > kTouchControl_None && ctrl < NUM_TOUCH_CONTROLS) {
+      return ctrl;
+    }
+  }
+  return kTouchControl_None;
+}
+
 static bool TryClaimStick(TouchControllerState *state,
-                          const TouchLayout *layout, SDL_FingerID fingerID,
-                          float lx, float ly) {
+                          const TouchLayout *layout, SDL_TouchID touchID,
+                          SDL_FingerID fingerID, float lx, float ly) {
   if (!layout || !layout->stick.enabled || state->stickFingerActive)
     return false;
 
@@ -340,6 +368,7 @@ static bool TryClaimStick(TouchControllerState *state,
   if (st->floating) {
     if (lx <= st->zoneMaxX && ly >= st->zoneMinY - 30.0f) {
       state->stickFingerActive = true;
+      state->stickTouchId = touchID;
       state->stickFingerId = fingerID;
       state->stickAnchorX = ClampFloat(lx, st->zoneMinX, st->zoneMaxX);
       state->stickAnchorY = ClampFloat(ly, st->zoneMinY, st->zoneMaxY);
@@ -352,6 +381,7 @@ static bool TryClaimStick(TouchControllerState *state,
   float dy = ly - st->restY;
   if (dx * dx + dy * dy <= st->claimRadius * st->claimRadius) {
     state->stickFingerActive = true;
+    state->stickTouchId = touchID;
     state->stickFingerId = fingerID;
     state->stickAnchorX = st->restX;
     state->stickAnchorY = st->restY;
@@ -386,7 +416,8 @@ bool TouchControls_HandleFingerDown(TouchControllerState *state,
   // Update existing slot or allocate free slot
   int slot = -1;
   for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
-    if (state->fingers[i].active && state->fingers[i].id == fingerID) {
+    if (state->fingers[i].active && state->fingers[i].touchId == touchID &&
+        state->fingers[i].id == fingerID) {
       slot = i;
       break;
     }
@@ -400,17 +431,30 @@ bool TouchControls_HandleFingerDown(TouchControllerState *state,
     }
   }
   if (slot >= 0) {
+    state->fingers[slot].touchId = touchID;
     state->fingers[slot].id = fingerID;
     state->fingers[slot].normX = normX;
     state->fingers[slot].normY = normY;
     state->fingers[slot].active = true;
     state->fingers[slot].ghostFrames = 0;
-  }
 
-  if (layout) {
-    float lx = 0.0f, ly = 0.0f;
-    NormToLogical(layout, normX, normY, &lx, &ly);
-    TryClaimStick(state, layout, fingerID, lx, ly);
+    if (layout) {
+      float lx = 0.0f, ly = 0.0f;
+      NormToLogical(layout, normX, normY, &lx, &ly);
+      bool ownsStick = state->stickFingerActive &&
+                       state->stickTouchId == touchID &&
+                       state->stickFingerId == fingerID;
+      if (!ownsStick) {
+        ownsStick = TryClaimStick(state, layout, touchID, fingerID, lx, ly);
+      }
+      if (!ownsStick) {
+        // Latch button hit so same-frame FINGER_DOWN + FINGER_UP taps register.
+        TouchControlId ctrl = HitTestButton(layout, lx, ly);
+        if (ctrl != kTouchControl_None) {
+          state->latchedControlPressed[ctrl] = true;
+        }
+      }
+    }
   }
 
   return true;
@@ -430,7 +474,8 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
     return;
 
   for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
-    if (state->fingers[i].active && state->fingers[i].id == fingerID) {
+    if (state->fingers[i].active && state->fingers[i].touchId == touchID &&
+        state->fingers[i].id == fingerID) {
       state->fingers[i].normX = normX;
       state->fingers[i].normY = normY;
       state->fingers[i].ghostFrames = 0;
@@ -438,7 +483,7 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
           !layout->stick.floating) {
         float lx = 0.0f, ly = 0.0f;
         NormToLogical(layout, normX, normY, &lx, &ly);
-        TryClaimStick(state, layout, fingerID, lx, ly);
+        TryClaimStick(state, layout, touchID, fingerID, lx, ly);
       }
       return;
     }
@@ -446,17 +491,23 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
 }
 
 void TouchControls_HandleFingerUp(TouchControllerState *state,
+                                  SDL_TouchID touchID,
                                   SDL_FingerID fingerID) {
   if (!state)
     return;
   for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
-    if (state->fingers[i].active && state->fingers[i].id == fingerID) {
+    if (state->fingers[i].active && state->fingers[i].touchId == touchID &&
+        state->fingers[i].id == fingerID) {
       state->fingers[i].active = false;
+      state->fingers[i].touchId = 0;
+      state->fingers[i].id = 0;
       state->fingers[i].ghostFrames = 0;
     }
   }
-  if (state->stickFingerActive && state->stickFingerId == fingerID) {
+  if (state->stickFingerActive && state->stickTouchId == touchID &&
+      state->stickFingerId == fingerID) {
     state->stickFingerActive = false;
+    state->stickTouchId = 0;
     state->stickFingerId = 0;
   }
 }
@@ -476,16 +527,17 @@ void TouchControls_HandleMouseMotion(TouchControllerState *state, float dx,
 }
 
 void TouchControls_PruneMissingFingers(TouchControllerState *state,
-                                       const SDL_FingerID *liveIds,
-                                       int numLiveIds, int maxGhostFrames) {
+                                       const TouchLiveFinger *liveFingers,
+                                       int numLiveFingers, int maxGhostFrames) {
   if (!state)
     return;
   for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
     if (!state->fingers[i].active)
       continue;
     bool found = false;
-    for (int j = 0; j < numLiveIds; j++) {
-      if (liveIds[j] == state->fingers[i].id) {
+    for (int j = 0; j < numLiveFingers; j++) {
+      if (liveFingers[j].touchId == state->fingers[i].touchId &&
+          liveFingers[j].fingerId == state->fingers[i].id) {
         found = true;
         break;
       }
@@ -495,11 +547,16 @@ void TouchControls_PruneMissingFingers(TouchControllerState *state,
     } else {
       state->fingers[i].ghostFrames++;
       if (state->fingers[i].ghostFrames > maxGhostFrames) {
+        SDL_TouchID deadTouchId = state->fingers[i].touchId;
         SDL_FingerID deadId = state->fingers[i].id;
         state->fingers[i].active = false;
+        state->fingers[i].touchId = 0;
+        state->fingers[i].id = 0;
         state->fingers[i].ghostFrames = 0;
-        if (state->stickFingerActive && state->stickFingerId == deadId) {
+        if (state->stickFingerActive && state->stickTouchId == deadTouchId &&
+            state->stickFingerId == deadId) {
           state->stickFingerActive = false;
+          state->stickTouchId = 0;
           state->stickFingerId = 0;
         }
       }
@@ -531,6 +588,8 @@ void TouchControls_Evaluate(TouchControllerState *state,
   memset(&state->output, 0, sizeof(state->output));
 
   if (!state->visible) {
+    memset(state->latchedControlPressed, 0,
+           sizeof(state->latchedControlPressed));
     state->stickX = 0.0f;
     state->stickY = 0.0f;
     return;
@@ -541,6 +600,7 @@ void TouchControls_Evaluate(TouchControllerState *state,
     bool found = false;
     for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
       if (state->fingers[i].active &&
+          state->fingers[i].touchId == state->stickTouchId &&
           state->fingers[i].id == state->stickFingerId) {
         found = true;
         break;
@@ -548,6 +608,7 @@ void TouchControls_Evaluate(TouchControllerState *state,
     }
     if (!found || !layout->stick.enabled) {
       state->stickFingerActive = false;
+      state->stickTouchId = 0;
       state->stickFingerId = 0;
     }
   }
@@ -564,11 +625,24 @@ void TouchControls_Evaluate(TouchControllerState *state,
                   &ly);
 
     if (state->stickFingerActive &&
+        state->fingers[i].touchId == state->stickTouchId &&
         state->fingers[i].id == state->stickFingerId) {
       float travel = layout->stick.maxTravel > 1.0f ? layout->stick.maxTravel
                                                     : 46.0f;
-      float dx = (lx - state->stickAnchorX) / travel;
-      float dy = (ly - state->stickAnchorY) / travel;
+      float anchorX = layout->stick.floating
+                          ? ClampFloat(state->stickAnchorX,
+                                       layout->stick.zoneMinX,
+                                       layout->stick.zoneMaxX)
+                          : layout->stick.restX;
+      float anchorY = layout->stick.floating
+                          ? ClampFloat(state->stickAnchorY,
+                                       layout->stick.zoneMinY,
+                                       layout->stick.zoneMaxY)
+                          : layout->stick.restY;
+      state->stickAnchorX = anchorX;
+      state->stickAnchorY = anchorY;
+      float dx = (lx - anchorX) / travel;
+      float dy = (ly - anchorY) / travel;
       float len = sqrtf(dx * dx + dy * dy);
       if (len > 1.0f) {
         dx /= len;
@@ -581,24 +655,17 @@ void TouchControls_Evaluate(TouchControllerState *state,
 
     // Match the closest hit button for this finger (prevents ambiguous double-hits
     // while allowing seamless thumb slide across D-Pad / Arrows / Action buttons).
-    int bestBtn = -1;
-    float bestDistSq = 1e30f;
-    for (int b = 0; b < layout->numButtons; b++) {
-      const TouchButtonSpec *btn = &layout->buttons[b];
-      float dx = lx - btn->cx;
-      float dy = ly - btn->cy;
-      float distSq = dx * dx + dy * dy;
-      if (distSq <= btn->hitRadius * btn->hitRadius && distSq < bestDistSq) {
-        bestDistSq = distSq;
-        bestBtn = b;
-      }
+    TouchControlId ctrl = HitTestButton(layout, lx, ly);
+    if (ctrl != kTouchControl_None) {
+      state->controlPressed[ctrl] = true;
     }
+  }
 
-    if (bestBtn >= 0) {
-      TouchControlId ctrl = layout->buttons[bestBtn].control;
-      if (ctrl > kTouchControl_None && ctrl < NUM_TOUCH_CONTROLS) {
-        state->controlPressed[ctrl] = true;
-      }
+  // Consume any same-frame FINGER_DOWN + FINGER_UP taps latched since last tick.
+  for (int c = 0; c < NUM_TOUCH_CONTROLS; c++) {
+    if (state->latchedControlPressed[c]) {
+      state->controlPressed[c] = true;
+      state->latchedControlPressed[c] = false;
     }
   }
 

@@ -191,10 +191,14 @@ else()
 		set(SDL_ANDROID_JAR OFF CACHE BOOL "" FORCE)
 	endif()
 
-	if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMR_USE_IOS_ANGLE)
-		# Prevent SDL3 from transitively linking Apple's OpenGLES.framework, which
-		# would shadow ANGLE's libGLESv2.framework gl* symbols at link time.
-		set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+	if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+		if(CMR_USE_IOS_ANGLE)
+			# Prevent SDL3 from transitively linking Apple's OpenGLES.framework, which
+			# would shadow ANGLE's libGLESv2.framework gl* symbols at link time.
+			set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+		else()
+			set(SDL_OPENGLES ON CACHE BOOL "" FORCE)
+		endif()
 	endif()
 
 	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")

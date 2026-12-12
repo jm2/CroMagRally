@@ -3,6 +3,7 @@
 // This file is part of Cro-Mag Rally. https://github.com/jorio/CroMagRally
 
 #include "game.h"
+#include "menu.h"
 #include "network.h"
 #include "inputstate.h"
 #include "localplayers.h"
@@ -74,6 +75,13 @@ static TouchConfig GetCurrentTouchConfig(void) {
       .scale = gGamePrefs.touchScale,
   };
 
+  // On Atlantis, the submarine moves forward automatically and maps Forward /
+  // Backward to pitch down (dive) / pitch up (climb). Auto-Gas would force a
+  // permanent nosedive into the seafloor.
+  if (gIsInGame && gTrackNum == TRACK_NUM_ATLANTIS) {
+    cfg.autoGas = false;
+  }
+
   // Smoke-only visual preview override (never mutates persisted gGamePrefs).
   const char *preview = GetSmokeTouchPreviewMode();
   if (preview) {
@@ -100,7 +108,7 @@ static TouchContext GetCurrentTouchContext(void) {
   if (preview && SDL_strcmp(preview, "menu") == 0) {
     return kTouchContext_Menu;
   }
-  if (gIsInGame && !gSimulationPaused && !gIsSelfRunningDemo) {
+  if (gIsInGame && !IsMenuOpen() && !gIsSelfRunningDemo) {
     return kTouchContext_Racing;
   }
   return kTouchContext_Menu;
@@ -260,8 +268,8 @@ static void PruneGhostTouchFingers(void) {
     return;
   }
 
-  SDL_FingerID liveIds[TOUCH_MAX_FINGERS * 2];
-  int numLiveIds = 0;
+  TouchLiveFinger liveFingers[TOUCH_MAX_FINGERS * 2];
+  int numLiveFingers = 0;
 
   int numDevices = 0;
   SDL_TouchID *devices = SDL_GetTouchDevices(&numDevices);
@@ -277,8 +285,13 @@ static void PruneGhostTouchFingers(void) {
       if (!fingers) {
         continue;
       }
-      for (int f = 0; f < numFingers && numLiveIds < (int)(sizeof(liveIds) / sizeof(liveIds[0])); f++) {
-        liveIds[numLiveIds++] = fingers[f]->id;
+      for (int f = 0;
+           f < numFingers &&
+           numLiveFingers < (int)(sizeof(liveFingers) / sizeof(liveFingers[0]));
+           f++) {
+        liveFingers[numLiveFingers].touchId = tid;
+        liveFingers[numLiveFingers].fingerId = fingers[f]->id;
+        numLiveFingers++;
       }
       SDL_free(fingers);
     }
@@ -286,7 +299,8 @@ static void PruneGhostTouchFingers(void) {
   }
 
   // 10 frames @ 60 Hz (~166 ms) grace period for OS gestures or transient drops.
-  TouchControls_PruneMissingFingers(&gTouchState, liveIds, numLiveIds, 10);
+  TouchControls_PruneMissingFingers(&gTouchState, liveFingers, numLiveFingers,
+                                    10);
 #endif
 }
 
@@ -581,7 +595,8 @@ void DoSDLMaintenance(void) {
     case SDL_EVENT_FINGER_UP:
     case SDL_EVENT_FINGER_CANCELED: {
 #if !defined(__TVOS__)
-      TouchControls_HandleFingerUp(&gTouchState, event.tfinger.fingerID);
+      TouchControls_HandleFingerUp(&gTouchState, event.tfinger.touchID,
+                                   event.tfinger.fingerID);
 #endif
       break;
     }

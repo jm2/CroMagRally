@@ -123,6 +123,12 @@ typedef struct {
 } TouchLayout;
 
 typedef struct {
+  SDL_TouchID touchId;
+  SDL_FingerID fingerId;
+} TouchLiveFinger;
+
+typedef struct {
+  SDL_TouchID touchId;
   SDL_FingerID id;
   float normX;
   float normY;
@@ -152,6 +158,7 @@ typedef struct {
   bool visible;
   bool freshTapPending;
   bool stickFingerActive;
+  SDL_TouchID stickTouchId;
   SDL_FingerID stickFingerId;
   float stickAnchorX;
   float stickAnchorY;
@@ -161,6 +168,7 @@ typedef struct {
   TouchContext lastContext;
   TouchFingerSlot fingers[TOUCH_MAX_FINGERS];
   bool controlPressed[NUM_TOUCH_CONTROLS];
+  bool latchedControlPressed[NUM_TOUCH_CONTROLS];
   TouchOutputState output;
 } TouchControllerState;
 
@@ -206,6 +214,7 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
                                       float normY);
 
 void TouchControls_HandleFingerUp(TouchControllerState *state,
+                                  SDL_TouchID touchID,
                                   SDL_FingerID fingerID);
 
 // Hide immediately on keyboard, physical gamepad, or real mouse click/wheel.
@@ -217,8 +226,8 @@ void TouchControls_HandleMouseMotion(TouchControllerState *state, float dx,
 
 // Drop ghost fingers absent from SDL's live finger list for > maxGhostFrames.
 void TouchControls_PruneMissingFingers(TouchControllerState *state,
-                                       const SDL_FingerID *liveIds,
-                                       int numLiveIds, int maxGhostFrames);
+                                       const TouchLiveFinger *liveFingers,
+                                       int numLiveFingers, int maxGhostFrames);
 
 // Evaluate active fingers against the current layout to produce output state.
 void TouchControls_Evaluate(TouchControllerState *state,

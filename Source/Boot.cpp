@@ -388,7 +388,9 @@ static void Boot(int argc, char **argv) {
   SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 
+#if !defined(CMR_IOS_ANGLE)
 retryVideo:
+#endif
   // Initialize SDL video subsystem
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     SDL_Log("Boot: SDL_Init(VIDEO) failed: %s", SDL_GetError());
