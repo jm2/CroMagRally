@@ -111,6 +111,7 @@ int StartMenu(
 		void (*backgroundDrawRoutine)(void));
 
 void LayoutCurrentMenuAgain(void);
+bool IsMenuOpen(void);
 int GetCurrentMenu(void);
 ObjNode* GetCurrentMenuItemObject(void);
 float GetMenuIdleTime(void);
