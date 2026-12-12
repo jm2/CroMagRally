@@ -785,11 +785,6 @@ void Atlas_ImmediateDraw(int groupNum, const char* text, uint32_t flags)
 	GAME_ASSERT_MESSAGE(metrics.numQuads < MAX_IMMEDIATEMODE_QUADS,
 						"Can't draw this many quads in immediate mode!");
 
-	if (metrics.numQuads <= 0)
-		return;
-
-	PrepVertices(font, text, flags, &metrics, gImmediateModePoints, gImmediateModeUVs);
-
 			/* DRAW BOUNDING RECT */
 
 	if (gDebugMode >= 2)
@@ -797,6 +792,11 @@ void Atlas_ImmediateDraw(int groupNum, const char* text, uint32_t flags)
 		OGLRect extents = GetExtentsFromMetrics(&metrics);
 		DrawExtents(extents, 0);
 	}
+
+	if (metrics.numQuads <= 0)
+		return;
+
+	PrepVertices(font, text, flags, &metrics, gImmediateModePoints, gImmediateModeUVs);
 
 			/* ACTIVATE THE MATERIAL */
 

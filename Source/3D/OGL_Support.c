@@ -943,35 +943,79 @@ static void MaybeDumpSmokeFrame(void) {
     return;
 
   uint8_t *rgba = (uint8_t *)SDL_malloc((size_t)w * (size_t)h * 4);
-  if (!rgba)
+  if (!rgba) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to allocate %dx%d framebuffer", w,
+                 h);
     return;
+  }
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 
+  size_t rowBytes = (size_t)w * 3;
+  uint8_t *row = (uint8_t *)SDL_malloc(rowBytes);
+  if (!row) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to allocate row buffer (%zu bytes)",
+                 rowBytes);
+    SDL_free(rgba);
+    return;
+  }
+
   SDL_IOStream *io = SDL_IOFromFile(dumpPath, "wb");
-  if (io) {
-    char header[64];
-    int headerLen = SDL_snprintf(header, sizeof(header), "P6\n%d %d\n255\n", w, h);
-    if (headerLen > 0)
-      SDL_WriteIO(io, header, (size_t)headerLen);
-    uint8_t *row = (uint8_t *)SDL_malloc((size_t)w * 3);
-    if (row) {
-      for (int y = h - 1; y >= 0; y--) {
-        const uint8_t *src = rgba + (size_t)y * (size_t)w * 4;
-        for (int x = 0; x < w; x++) {
-          row[x * 3 + 0] = src[x * 4 + 0];
-          row[x * 3 + 1] = src[x * 4 + 1];
-          row[x * 3 + 2] = src[x * 4 + 2];
-        }
-        SDL_WriteIO(io, row, (size_t)w * 3);
-      }
-      SDL_free(row);
+  if (!io) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to open %s: %s", dumpPath,
+                 SDL_GetError());
+    SDL_free(row);
+    SDL_free(rgba);
+    return;
+  }
+
+  bool ok = true;
+  char errBuf[256] = {0};
+  char header[64];
+  int headerLen = SDL_snprintf(header, sizeof(header), "P6\n%d %d\n255\n", w, h);
+  if (headerLen <= 0 || (size_t)headerLen >= sizeof(header)) {
+    SDL_strlcpy(errBuf, "failed to format PPM header", sizeof(errBuf));
+    ok = false;
+  } else if (SDL_WriteIO(io, header, (size_t)headerLen) != (size_t)headerLen) {
+    SDL_strlcpy(errBuf, SDL_GetError(), sizeof(errBuf));
+    ok = false;
+  }
+
+  for (int y = h - 1; ok && y >= 0; y--) {
+    const uint8_t *src = rgba + (size_t)y * (size_t)w * 4;
+    for (int x = 0; x < w; x++) {
+      row[x * 3 + 0] = src[x * 4 + 0];
+      row[x * 3 + 1] = src[x * 4 + 1];
+      row[x * 3 + 2] = src[x * 4 + 2];
     }
-    SDL_CloseIO(io);
+    if (SDL_WriteIO(io, row, rowBytes) != rowBytes) {
+      SDL_strlcpy(errBuf, SDL_GetError(), sizeof(errBuf));
+      ok = false;
+    }
+  }
+
+  if (!SDL_CloseIO(io)) {
+    if (ok) {
+      SDL_strlcpy(errBuf, SDL_GetError(), sizeof(errBuf));
+    }
+    ok = false;
+  }
+
+  SDL_free(row);
+  SDL_free(rgba);
+
+  if (ok) {
     SDL_Log("SMOKE_FRAME_DUMP: wrote %dx%d to %s (draw #%d)", w, h, dumpPath,
             sDrawCount);
+  } else {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SMOKE_FRAME_DUMP: failed to write %dx%d to %s: %s", w, h,
+                 dumpPath, errBuf[0] ? errBuf : "unknown I/O error");
+    SDL_RemovePath(dumpPath);
   }
-  SDL_free(rgba);
 }
 
 /******************* OGL DRAW SCENE *********************/
@@ -1064,10 +1108,13 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
   /**************************/
 
   if (GetNewKeyState(SDL_SCANCODE_F8)) {
+#if CMR_GLES3
+    if (++gDebugMode > 2)
+      gDebugMode = 0;
+#else
     if (++gDebugMode > 3)
       gDebugMode = 0;
 
-#if !CMR_GLES3
     if (gDebugMode == 3) // see if show wireframe
       glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
     else
