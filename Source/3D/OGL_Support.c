@@ -385,6 +385,8 @@ static void OGL_InitRendererResources(void) {
   gStreamEBOOffset = 0;
   gBoundVBO = 0;
   gBoundEBO = 0;
+  gQuadEBO = 0;
+  gQuadIndexCapacity = 0;
 
   BindVBO(gStreamVBO);
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gStreamVBOCapacity, NULL,
