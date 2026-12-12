@@ -184,6 +184,11 @@ void InitDefaultPrefs(void)
 	gGamePrefs.sfxVolumePercent		= 60;			// the predefined values allowed in the settings menu
 	gGamePrefs.cpuFill				= false;		// multiplayer races are humans only unless asked
 	gGamePrefs.playerLimit			= PLAYER_LIMIT_ORIGINAL;	// the original game's 6 cars unless asked
+	gGamePrefs.touchOverlayMode		= kTouchOverlayMode_Auto;
+	gGamePrefs.touchRacingLayout	= kTouchRacingLayout_WheelStick;
+	gGamePrefs.touchAutoGas			= false;
+	gGamePrefs.touchOpacity			= kTouchOpacity_Medium;
+	gGamePrefs.touchScale			= kTouchScale_Medium;
 
 	SDL_memcpy(&gGamePrefs.bindings, kDefaultInputBindings, sizeof(kDefaultInputBindings));
 }

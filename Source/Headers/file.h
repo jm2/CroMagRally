@@ -7,6 +7,7 @@
 #include "input.h"
 #include "main.h"
 #include "structs.h"
+#include "touch_controls.h"
 
 		/***********************/
 		/* RESOURCE STURCTURES */
@@ -82,7 +83,41 @@ typedef struct
 
 	Boolean	cpuFill;					// fill empty multiplayer race slots with CPU cars
 	Byte	playerLimit;				// most cars in a game and players in a hosted LAN game: 6 (original) or MAX_PLAYERS
+
+			/* ADDED IN V3 */
+
+	Byte	touchOverlayMode;			// TouchOverlayMode: Auto (direct touchscreen only) or Off
+	Byte	touchRacingLayout;			// TouchRacingLayout: Wheel Stick, Floating Stick, or Arrows
+	Boolean	touchAutoGas;				// Auto-accelerate during touch racing unless Brake/Reverse is held
+	Byte	touchOpacity;				// TouchOpacityLevel: Low, Medium, or High
+	Byte	touchScale;					// TouchScaleLevel: Small, Medium, or Large
 }PrefsType;
+
+// The v2 prefs payload: PrefsType before v3 appended touch overlay settings. Frozen so that
+// v2 files can be upgraded (LoadPrefsFile); never edit it.
+typedef struct
+{
+	Byte	difficulty;
+	Byte	splitScreenMode2P;
+	Byte	splitScreenMode3P;
+	Byte	language;
+	Byte	tagDuration;
+	Byte	antialiasingLevel;
+	Boolean	fullscreen;
+	Byte	displayNumMinus1;
+	Byte	musicVolumePercent;
+	Byte	sfxVolumePercent;
+	Byte	raceTimer;
+
+	InputBinding bindings[NUM_CONTROL_NEEDS];
+	Boolean	gamepadRumble;
+
+	TournamentProgression tournamentProgression;
+	char	playerName[32];
+
+	Boolean	cpuFill;
+	Byte	playerLimit;
+}PrefsTypeV2;
 
 // The v1 prefs payload: PrefsType before v2 appended its fields. Frozen so that
 // v1 files can be upgraded (LoadPrefsFile); never edit it.
@@ -109,7 +144,8 @@ typedef struct
 
 #define PREFS_FOLDER_NAME "CroMagRally"
 
-#define PREFS_MAGIC "CMR Prefs v2   "
+#define PREFS_MAGIC "CMR Prefs v3   "
+#define PREFS_MAGIC_V2 "CMR Prefs v2   "
 #define PREFS_MAGIC_V1 "CMR Prefs v1   "
 #define PREFS_FILENAME "Prefs"
 

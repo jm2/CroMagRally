@@ -43,6 +43,14 @@ static void OnPickResetGamepadBindings(const MenuItem* mi)
 	LayoutCurrentMenuAgain();
 }
 
+#if !defined(__TVOS__)
+static void OnChangeTouchOverlayMode(const MenuItem* mi)
+{
+	if (gGamePrefs.touchOverlayMode == kTouchOverlayMode_Off)
+		HideTouchControls();
+}
+#endif
+
 static const char* GetDisplayName(Byte value)
 {
 	static char textBuf[8];
@@ -108,6 +116,9 @@ const MenuItem gSettingsMenuTree[] =
 	{.id='ctrl'},
 	{kMIPick, STR_CONFIGURE_KEYBOARD, .next='keyb' },
 	{kMIPick, STR_CONFIGURE_GAMEPAD, .next='gpad' },
+#if !defined(__TVOS__)
+	{kMIPick, STR_TOUCH_CONTROLS, .next='touc' },
+#endif
 
 	{.id='soun'},
 	{
@@ -256,6 +267,76 @@ const MenuItem gSettingsMenuTree[] =
 	{kMIPadBinding, .inputNeed=kNeed_RearView },
 	{kMISpacer, .customHeight=.25f },
 	{kMIPick, STR_RESET_KEYBINDINGS, .callback=OnPickResetGamepadBindings, .customHeight=.5f },
+
+#if !defined(__TVOS__)
+	{.id='touc'},
+	{kMILabel, .text=STR_TOUCH_CONTROLS_HELP, .customHeight=.5f },
+	{kMISpacer, .customHeight=.45f },
+	{
+		kMICycler1, STR_TOUCH_OVERLAY,
+		.callback=OnChangeTouchOverlayMode,
+		.cycler=
+		{
+			.valuePtr=&gGamePrefs.touchOverlayMode,
+			.choices=
+			{
+				{STR_AUTO, kTouchOverlayMode_Auto},
+				{STR_OFF, kTouchOverlayMode_Off},
+			},
+		},
+	},
+	{
+		kMICycler1, STR_TOUCH_RACING_LAYOUT,
+		.cycler=
+		{
+			.valuePtr=&gGamePrefs.touchRacingLayout,
+			.choices=
+			{
+				{STR_TOUCH_LAYOUT_WHEEL_STICK, kTouchRacingLayout_WheelStick},
+				{STR_TOUCH_LAYOUT_FLOATING_STICK, kTouchRacingLayout_FloatingStick},
+				{STR_TOUCH_LAYOUT_ARROWS, kTouchRacingLayout_Arrows},
+			},
+		},
+	},
+	{
+		kMICycler1, STR_TOUCH_AUTO_GAS,
+		.cycler=
+		{
+			.valuePtr=&gGamePrefs.touchAutoGas,
+			.choices=
+			{
+				{STR_OFF, 0},
+				{STR_ON, 1},
+			},
+		},
+	},
+	{
+		kMICycler1, STR_TOUCH_OPACITY,
+		.cycler=
+		{
+			.valuePtr=&gGamePrefs.touchOpacity,
+			.choices=
+			{
+				{STR_LOW, kTouchOpacity_Low},
+				{STR_TOUCH_MEDIUM, kTouchOpacity_Medium},
+				{STR_HIGH, kTouchOpacity_High},
+			},
+		},
+	},
+	{
+		kMICycler1, STR_TOUCH_SIZE,
+		.cycler=
+		{
+			.valuePtr=&gGamePrefs.touchScale,
+			.choices=
+			{
+				{STR_SMALL, kTouchScale_Small},
+				{STR_TOUCH_MEDIUM, kTouchScale_Medium},
+				{STR_LARGE, kTouchScale_Large},
+			},
+		},
+	},
+#endif
 
 	{ .id=0 },
 };

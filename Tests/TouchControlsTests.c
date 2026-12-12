@@ -1,0 +1,432 @@
+//
+// TouchControlsTests.c
+// Unit tests for TouchControls.c: direct-touch device filtering (Chromebook,
+// trackpad, Steam Controller, DualSense, mouse/pen), activation/hiding rules,
+// Menu vs Racing context layouts, Floating/Fixed/Arrows steering, Auto-Gas,
+// and exact visual-to-hitbox alignment across aspect ratios and safe areas.
+//
+
+#include "touch_controls.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);          \
+      exit(1);                                                                 \
+    }                                                                          \
+  } while (0)
+
+static const TouchButtonSpec *FindButton(const TouchLayout *layout,
+                                         TouchControlId ctrl) {
+  for (int i = 0; i < layout->numButtons; i++) {
+    if (layout->buttons[i].control == ctrl)
+      return &layout->buttons[i];
+  }
+  return NULL;
+}
+
+static void TestDeviceFiltering(void) {
+  // Authentic direct touchscreens are allowed (including Wayland wl_touch and
+  // 2-in-1 Wacom combo finger digitizers such as ThinkPad X1 Yoga).
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(1, SDL_TOUCH_DEVICE_DIRECT, ""));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(2, SDL_TOUCH_DEVICE_DIRECT, NULL));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      3, SDL_TOUCH_DEVICE_DIRECT, "ELAN Touchscreen"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      4, SDL_TOUCH_DEVICE_DIRECT, "Goodix Capacitive TouchScreen"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      40, SDL_TOUCH_DEVICE_DIRECT, "Virtual core touch (seat0)"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      41, SDL_TOUCH_DEVICE_DIRECT, "xwayland-touch:10"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      42, SDL_TOUCH_DEVICE_DIRECT, "Wacom HID 5266 Finger"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      43, SDL_TOUCH_DEVICE_DIRECT, "Wacom Pen and multitouch sensor Finger"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      44, SDL_TOUCH_DEVICE_DIRECT, "touch"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      45, SDL_TOUCH_DEVICE_DIRECT, "eGalax Inc. USB TouchController"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      46, SDL_TOUCH_DEVICE_DIRECT, "SiS HID Touch Controller"));
+  CHECK(TouchControls_IsDirectTouchDeviceAllowed(
+      47, SDL_TOUCH_DEVICE_DIRECT, "Atmel maXTouch Controller"));
+
+  // Invalid / mouse / pen synthetic touch IDs rejected
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(0, SDL_TOUCH_DEVICE_DIRECT, ""));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      SDL_MOUSE_TOUCHID, SDL_TOUCH_DEVICE_DIRECT, "mouse_input"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      SDL_PEN_TOUCHID, SDL_TOUCH_DEVICE_DIRECT, "pen_input"));
+
+  // Indirect surfaces rejected (MacBook/laptop/Chromebook/iPad trackpads, controller pads)
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      5, SDL_TOUCH_DEVICE_INDIRECT_ABSOLUTE, ""));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      6, SDL_TOUCH_DEVICE_INDIRECT_RELATIVE, ""));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      7, SDL_TOUCH_DEVICE_INVALID, ""));
+
+  // External controller / trackpad / pen names rejected even if misreported as DIRECT
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      10, SDL_TOUCH_DEVICE_DIRECT, "Valve Steam Controller"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      11, SDL_TOUCH_DEVICE_DIRECT, "Sony Interactive Entertainment DualSense Touchpad"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      12, SDL_TOUCH_DEVICE_DIRECT, "PlayStation DualShock 4 Touchpad"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      13, SDL_TOUCH_DEVICE_DIRECT, "ELAN1200 Chromebook Touchpad"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      14, SDL_TOUCH_DEVICE_DIRECT, "Apple Internal Keyboard / Trackpad"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      15, SDL_TOUCH_DEVICE_DIRECT, "Wacom Intuos Pen"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      16, SDL_TOUCH_DEVICE_DIRECT, "HID Stylus"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      17, SDL_TOUCH_DEVICE_DIRECT, "pen"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      18, SDL_TOUCH_DEVICE_DIRECT, "Wacom HID 5266 Pen"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      19, SDL_TOUCH_DEVICE_DIRECT, "Wacom Pen and multitouch sensor Pen"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      20, SDL_TOUCH_DEVICE_DIRECT, "Sony Wireless Controller"));
+  CHECK(!TouchControls_IsDirectTouchDeviceAllowed(
+      21, SDL_TOUCH_DEVICE_DIRECT, "Nintendo Switch Pro Controller"));
+}
+
+static void TestActivationAndHiding(void) {
+  TouchControllerState state;
+  TouchControls_Reset(&state);
+  TouchConfig cfg = {
+      .overlayMode = kTouchOverlayMode_Auto,
+      .racingLayout = kTouchRacingLayout_WheelStick,
+      .autoGas = false,
+      .opacity = kTouchOpacity_Medium,
+      .scale = kTouchScale_Medium,
+  };
+  TouchSafeInsets insets = {0, 0, 0, 0};
+  TouchLayout layout;
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Menu, &cfg,
+                              &layout);
+
+  // Hidden on boot
+  CHECK(!state.visible);
+  CHECK(!TouchControls_ConsumeFreshTap(&state));
+
+  // Motion alone MUST NOT activate overlay
+  TouchControls_HandleFingerMotion(&state, &layout, 1, SDL_TOUCH_DEVICE_DIRECT,
+                                   "", 100, 0.5f, 0.5f);
+  CHECK(!state.visible);
+
+  // Indirect trackpad or Steam Controller FINGER_DOWN MUST NOT activate overlay
+  CHECK(!TouchControls_HandleFingerDown(&state, &cfg, &layout, 2,
+                                        SDL_TOUCH_DEVICE_INDIRECT_RELATIVE, "",
+                                        101, 0.5f, 0.5f));
+  CHECK(!state.visible);
+  CHECK(!TouchControls_HandleFingerDown(&state, &cfg, &layout, 3,
+                                        SDL_TOUCH_DEVICE_DIRECT,
+                                        "Steam Controller", 102, 0.5f, 0.5f));
+  CHECK(!state.visible);
+
+  // Authentic direct touchscreen FINGER_DOWN activates overlay and marks fresh tap
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 200, 0.5f,
+                                       0.5f));
+  CHECK(state.visible);
+  CHECK(TouchControls_ConsumeFreshTap(&state));
+  CHECK(!TouchControls_ConsumeFreshTap(&state));
+
+  // Small mouse jitter (< 10px) does not hide, real mouse movement hides
+  TouchControls_HandleMouseMotion(&state, 2.0f, 1.0f);
+  CHECK(state.visible);
+  TouchControls_HandleMouseMotion(&state, 12.0f, 0.0f);
+  CHECK(!state.visible);
+
+  // Re-activate, then hide on keyboard / gamepad
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 201, 0.5f,
+                                       0.5f));
+  CHECK(state.visible);
+  TouchControls_HandleOtherDeviceInput(&state);
+  CHECK(!state.visible);
+
+  // Mode OFF suppresses activation completely
+  cfg.overlayMode = kTouchOverlayMode_Off;
+  CHECK(!TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
+                                        SDL_TOUCH_DEVICE_DIRECT, "", 202, 0.5f,
+                                        0.5f));
+  CHECK(!state.visible);
+}
+
+static void TestMenuAndRacingContexts(void) {
+  TouchControllerState state;
+  TouchControls_Reset(&state);
+  TouchConfig cfg = {
+      .overlayMode = kTouchOverlayMode_Auto,
+      .racingLayout = kTouchRacingLayout_WheelStick,
+      .autoGas = false,
+      .opacity = kTouchOpacity_Medium,
+      .scale = kTouchScale_Medium,
+  };
+  TouchSafeInsets insets = {0.04f, 0.04f, 0.0f, 0.05f}; // iPhone notch + home bar
+  TouchLayout menuLayout, raceLayout;
+  TouchControls_ComputeLayout(1040.0f, 480.0f, &insets, kTouchContext_Menu,
+                              &cfg, &menuLayout);
+  TouchControls_ComputeLayout(1040.0f, 480.0f, &insets, kTouchContext_Racing,
+                              &cfg, &raceLayout);
+
+  // Menu has D-Pad + OK + Back, no stick or racing controls
+  CHECK(!menuLayout.stick.enabled);
+  CHECK(FindButton(&menuLayout, kTouchControl_DirUp) != NULL);
+  CHECK(FindButton(&menuLayout, kTouchControl_DirDown) != NULL);
+  CHECK(FindButton(&menuLayout, kTouchControl_DirLeft) != NULL);
+  CHECK(FindButton(&menuLayout, kTouchControl_DirRight) != NULL);
+  CHECK(FindButton(&menuLayout, kTouchControl_MenuConfirm) != NULL);
+  CHECK(FindButton(&menuLayout, kTouchControl_MenuBack) != NULL);
+  CHECK(FindButton(&menuLayout, kTouchControl_Gas) == NULL);
+
+  // Exact hitbox alignment: touching OK's exact rendered center triggers uiConfirm
+  const TouchButtonSpec *okBtn = FindButton(&menuLayout, kTouchControl_MenuConfirm);
+  float okNormX = okBtn->cx / menuLayout.logicalWidth + 0.5f;
+  float okNormY = okBtn->cy / menuLayout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &menuLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 1, okNormX,
+                                       okNormY));
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
+  CHECK(state.output.uiConfirm);
+  CHECK(!state.output.uiBack);
+
+  // Switching context from Menu -> Racing clears held fingers (no bleed-through)
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(state.visible);
+  CHECK(!state.output.uiConfirm);
+  CHECK(!state.output.gas);
+
+  // Racing WheelStick has stick + Gas/Brake/Reverse/ThrowFwd/ThrowBack/Pause/Camera/RearView
+  CHECK(raceLayout.stick.enabled && !raceLayout.stick.floating);
+  const TouchButtonSpec *gasBtn = FindButton(&raceLayout, kTouchControl_Gas);
+  const TouchButtonSpec *revBtn = FindButton(&raceLayout, kTouchControl_Reverse);
+  const TouchButtonSpec *brkBtn = FindButton(&raceLayout, kTouchControl_Brake);
+  CHECK(gasBtn != NULL && revBtn != NULL && brkBtn != NULL);
+  CHECK(fabsf(revBtn->diameter - gasBtn->diameter) < 0.01f);
+  CHECK(fabsf(revBtn->cy - gasBtn->cy) < 0.01f);
+  CHECK(revBtn->cx < gasBtn->cx && brkBtn->cx < revBtn->cx);
+  CHECK(FindButton(&raceLayout, kTouchControl_ThrowForward) != NULL);
+  CHECK(FindButton(&raceLayout, kTouchControl_ThrowBackward) != NULL);
+  CHECK(FindButton(&raceLayout, kTouchControl_Pause) != NULL);
+  CHECK(FindButton(&raceLayout, kTouchControl_Camera) != NULL);
+  CHECK(FindButton(&raceLayout, kTouchControl_RearView) != NULL);
+
+  // No two racing buttons overlap visually
+  for (int i = 0; i < raceLayout.numButtons; i++) {
+    for (int j = i + 1; j < raceLayout.numButtons; j++) {
+      float dx = raceLayout.buttons[i].cx - raceLayout.buttons[j].cx;
+      float dy = raceLayout.buttons[i].cy - raceLayout.buttons[j].cy;
+      float dist = sqrtf(dx * dx + dy * dy);
+      float minDist =
+          0.5f * (raceLayout.buttons[i].diameter + raceLayout.buttons[j].diameter);
+      CHECK(dist >= minDist - 1.0f);
+    }
+  }
+
+  // Stick keeps ownership even when dragging past claimRadius (hard turn!)
+  float stickNormX = raceLayout.stick.restX / raceLayout.logicalWidth + 0.5f;
+  float stickNormY = raceLayout.stick.restY / raceLayout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 10,
+                                       stickNormX, stickNormY));
+  TouchControls_HandleFingerMotion(&state, &raceLayout, 1,
+                                   SDL_TOUCH_DEVICE_DIRECT, "", 10,
+                                   stickNormX + 0.25f, stickNormY);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(state.stickFingerActive);
+  CHECK(state.output.steerX > 0.99f);
+  TouchControls_HandleFingerUp(&state, 1, 10);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(!state.stickFingerActive);
+  CHECK(fabsf(state.output.steerX) < 0.001f);
+}
+
+static void TestFloatingStickArrowsAndAutoGas(void) {
+  TouchControllerState state;
+  TouchControls_Reset(&state);
+  TouchSafeInsets insets = {0, 0, 0, 0};
+
+  // Floating stick anchors at touchdown point in left zone
+  TouchConfig floatCfg = {
+      .overlayMode = kTouchOverlayMode_Auto,
+      .racingLayout = kTouchRacingLayout_FloatingStick,
+      .autoGas = true,
+      .opacity = kTouchOpacity_High,
+      .scale = kTouchScale_Medium,
+  };
+  TouchLayout layout;
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Racing,
+                              &floatCfg, &layout);
+  CHECK(layout.stick.enabled && layout.stick.floating);
+  CHECK(FindButton(&layout, kTouchControl_Gas) == NULL); // Auto-Gas hides manual Gas
+
+  CHECK(TouchControls_HandleFingerDown(&state, &floatCfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 50, 0.22f,
+                                       0.65f));
+  TouchControls_Evaluate(&state, &floatCfg, &layout);
+  CHECK(state.stickFingerActive);
+  CHECK(fabsf(state.output.steerX) < 0.01f);
+  CHECK(state.output.gas); // Auto-Gas active while racing
+
+  // Drag left from touchdown anchor -> full left steer
+  TouchControls_HandleFingerMotion(&state, &layout, 1, SDL_TOUCH_DEVICE_DIRECT,
+                                   "", 50, 0.12f, 0.65f);
+  TouchControls_Evaluate(&state, &floatCfg, &layout);
+  CHECK(state.output.steerX < -0.95f);
+
+  // Holding Brake overrides Auto-Gas cleanly
+  const TouchButtonSpec *brakeBtn = FindButton(&layout, kTouchControl_Brake);
+  CHECK(brakeBtn != NULL);
+  float bx = brakeBtn->cx / layout.logicalWidth + 0.5f;
+  float by = brakeBtn->cy / layout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &floatCfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 51, bx, by));
+  TouchControls_Evaluate(&state, &floatCfg, &layout);
+  CHECK(state.output.brake);
+  CHECK(!state.output.gas);
+
+  // Arrows layout: Left and Right steering buttons
+  TouchConfig arrowCfg = floatCfg;
+  arrowCfg.racingLayout = kTouchRacingLayout_Arrows;
+  arrowCfg.autoGas = false;
+  TouchControls_Reset(&state);
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Racing,
+                              &arrowCfg, &layout);
+  CHECK(!layout.stick.enabled);
+  const TouchButtonSpec *leftBtn = FindButton(&layout, kTouchControl_DirLeft);
+  const TouchButtonSpec *rightBtn = FindButton(&layout, kTouchControl_DirRight);
+  CHECK(leftBtn != NULL && rightBtn != NULL);
+
+  float lx = leftBtn->cx / layout.logicalWidth + 0.5f;
+  float ly = leftBtn->cy / layout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &arrowCfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 60, lx, ly));
+  TouchControls_Evaluate(&state, &arrowCfg, &layout);
+  CHECK(state.output.steerX < -0.99f);
+
+  // Slide same finger seamlessly to Right arrow without lifting
+  float rx = rightBtn->cx / layout.logicalWidth + 0.5f;
+  float ry = rightBtn->cy / layout.logicalHeight + 0.5f;
+  TouchControls_HandleFingerMotion(&state, &layout, 1, SDL_TOUCH_DEVICE_DIRECT,
+                                   "", 60, rx, ry);
+  TouchControls_Evaluate(&state, &arrowCfg, &layout);
+  CHECK(state.output.steerX > 0.99f);
+}
+
+static void TestSameFrameTapCrossDeviceAndPruning(void) {
+  TouchControllerState state;
+  TouchControls_Reset(&state);
+  TouchConfig cfg = {
+      .overlayMode = kTouchOverlayMode_Auto,
+      .racingLayout = kTouchRacingLayout_WheelStick,
+      .autoGas = false,
+      .opacity = kTouchOpacity_Medium,
+      .scale = kTouchScale_Medium,
+  };
+  TouchSafeInsets insets = {0, 0, 0, 0};
+  TouchLayout menuLayout, raceLayout;
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Menu, &cfg,
+                              &menuLayout);
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Racing,
+                              &cfg, &raceLayout);
+
+  // 1. Same-frame FINGER_DOWN + FINGER_UP tap must register for one evaluation
+  const TouchButtonSpec *okBtn = FindButton(&menuLayout, kTouchControl_MenuConfirm);
+  CHECK(okBtn != NULL);
+  float okX = okBtn->cx / menuLayout.logicalWidth + 0.5f;
+  float okY = okBtn->cy / menuLayout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &menuLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 1, okX, okY));
+  TouchControls_HandleFingerUp(&state, 1, 1);
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
+  CHECK(state.output.uiConfirm);
+  // Next frame must clear the latched tap cleanly
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
+  CHECK(!state.output.uiConfirm);
+
+  // 2. Same-frame tap on a racing button (Pause) must not bleed across context switch
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  const TouchButtonSpec *pauseBtn = FindButton(&raceLayout, kTouchControl_Pause);
+  CHECK(pauseBtn != NULL);
+  float px = pauseBtn->cx / raceLayout.logicalWidth + 0.5f;
+  float py = pauseBtn->cy / raceLayout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 2, px, py));
+  TouchControls_HandleFingerUp(&state, 1, 2);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(state.output.pause);
+
+  // 3. Cross-device (touchId, fingerId) isolation: FINGER_UP from another touchID
+  // with the same fingerID must NOT cancel an active touchscreen finger or stick.
+  float stickNormX = raceLayout.stick.restX / raceLayout.logicalWidth + 0.5f;
+  float stickNormY = raceLayout.stick.restY / raceLayout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 100,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 1,
+                                       stickNormX, stickNormY));
+  TouchControls_HandleFingerMotion(&state, &raceLayout, 100,
+                                   SDL_TOUCH_DEVICE_DIRECT, "", 1,
+                                   stickNormX + 0.2f, stickNormY);
+  // Spurious FINGER_UP with same fingerID=1 from indirect touchpad touchID=200
+  TouchControls_HandleFingerUp(&state, 200, 1);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(state.stickFingerActive);
+  CHECK(state.output.steerX > 0.9f);
+
+  // 4. Fixed-stick anchor tracks resized layout cleanly (no stale anchor drift)
+  TouchLayout wideLayout;
+  TouchControls_ComputeLayout(1100.0f, 480.0f, &insets, kTouchContext_Racing,
+                              &cfg, &wideLayout);
+  float wideRestNormX = wideLayout.stick.restX / wideLayout.logicalWidth + 0.5f;
+  float wideRestNormY = wideLayout.stick.restY / wideLayout.logicalHeight + 0.5f;
+  TouchControls_HandleFingerMotion(&state, &wideLayout, 100,
+                                   SDL_TOUCH_DEVICE_DIRECT, "", 1,
+                                   wideRestNormX, wideRestNormY);
+  TouchControls_Evaluate(&state, &cfg, &wideLayout);
+  CHECK(fabsf(state.output.steerX) < 0.01f);
+
+  // 5. Ghost finger pruning: survives grace period, pruned after maxGhostFrames,
+  // and clears stickFingerActive; matching fingerID on wrong touchID doesn't keep alive.
+  TouchLiveFinger wrongDevice = {.touchId = 200, .fingerId = 1};
+  for (int frame = 0; frame < 3; frame++) {
+    TouchControls_PruneMissingFingers(&state, &wrongDevice, 1, 3);
+    CHECK(state.stickFingerActive);
+  }
+  TouchControls_PruneMissingFingers(&state, &wrongDevice, 1, 3);
+  CHECK(!state.stickFingerActive);
+  TouchControls_Evaluate(&state, &cfg, &wideLayout);
+  CHECK(fabsf(state.output.steerX) < 0.001f);
+
+  // 6. When all TOUCH_MAX_FINGERS slots are full, an extra finger must not claim stick.
+  TouchControls_Reset(&state);
+  const TouchButtonSpec *gasBtn = FindButton(&raceLayout, kTouchControl_Gas);
+  float gx = gasBtn->cx / raceLayout.logicalWidth + 0.5f;
+  float gy = gasBtn->cy / raceLayout.logicalHeight + 0.5f;
+  for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
+    CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 100,
+                                         SDL_TOUCH_DEVICE_DIRECT, "",
+                                         (SDL_FingerID)(10 + i), gx, gy));
+  }
+  CHECK(!state.stickFingerActive);
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 100,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 999,
+                                       stickNormX, stickNormY));
+  CHECK(!state.stickFingerActive);
+}
+
+int main(void) {
+  TestDeviceFiltering();
+  TestActivationAndHiding();
+  TestMenuAndRacingContexts();
+  TestFloatingStickArrowsAndAutoGas();
+  TestSameFrameTapCrossDeviceAndPruning();
+  printf("PASS: TouchControlsTests\n");
+  return 0;
+}

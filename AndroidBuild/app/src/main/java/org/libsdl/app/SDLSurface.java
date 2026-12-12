@@ -300,7 +300,10 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                 }
 
                 SDLActivity.onNativePen(pointerId, SDLActivity.getMotionListener().getPenDeviceType(event.getDevice()), buttonState, action, x, y, p);
-            } else { // MotionEvent.TOOL_TYPE_FINGER or MotionEvent.TOOL_TYPE_UNKNOWN
+            } else if ((toolType == MotionEvent.TOOL_TYPE_FINGER || action == MotionEvent.ACTION_CANCEL)
+                    && (event.getSource() & InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN) {
+                // Only forward genuine direct touchscreen finger events to SDL touch;
+                // ignore Chromebook ARC++ trackpads, mouse-compat events, and TOOL_TYPE_UNKNOWN.
                 pointerId = event.getPointerId(i);
                 x = getNormalizedX(event.getX(i));
                 y = getNormalizedY(event.getY(i));

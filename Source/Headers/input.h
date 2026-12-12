@@ -132,6 +132,8 @@ void PopKeys(void);
 
 void DoSDLMaintenance(void);
 void DrawVirtualGamepad(void);
+Boolean IsTouchControlsVisible(void);
+void HideTouchControls(void);
 
 int GetNumGamepads(void);
 SDL_Gamepad* GetGamepad(int n);

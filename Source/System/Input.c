@@ -3,6 +3,7 @@
 // This file is part of Cro-Mag Rally. https://github.com/jorio/CroMagRally
 
 #include "game.h"
+#include "menu.h"
 #include "network.h"
 #include "inputstate.h"
 #include "localplayers.h"
@@ -46,134 +47,160 @@ static SDL_Gamepad *TryOpenAnyUnusedGamepad(bool showMessage);
 static int GetGamepadSlotFromJoystick(SDL_JoystickID joystickID);
 static void CloseGamepad(int gamepadSlot);
 
-// Touch Debugging
-#define TOUCH_DEBUG_LINES 0
-
-// Virtual joystick configuration (normalized screen coordinates)
-#define STICK_VISUAL_CENTER_X 0.27f   // 27% from left edge
-#define STICK_INPUT_CENTER_X 0.20f   // 27% from left edge
-#define STICK_VISUAL_CENTER_Y 0.85f // Visual position (near bottom)
-#define STICK_INPUT_CENTER_Y  0.68f // Input logical position (closer to visual 0.85)
-#define STICK_RADIUS_X 0.16f   // Horizontal radius (Increased for lower sensitivity)
-#define STICK_RADIUS_Y 0.16f   // Vertical radius (Increased for lower sensitivity)
-#define STICK_VISUAL_RADIUS_X 0.10f // Visual radius (Decoupled from input range)
-#define STICK_VISUAL_RADIUS_Y 0.10f // Visual radius (Decoupled from input range)
-#define STICK_CLAIM_RADIUS 0.25f  // Touch claim radius (Increased for better responsiveness)
-
-// Button layout configuration
-#define BUTTON_CENTER_X 0.85f
-#define BUTTON_CENTER_Y 0.78f
-#define BUTTON_TOUCH_RADIUS 0.18f
-// Button input tuning
-// Button input tuning
-// Visual spacing is +/- 55 pixels from center.
-#define BUTTON_DEADZONE_X 0.00f 
-#define BUTTON_DEADZONE_Y 0.00f
-#define BUTTON_INPUT_OFFSET_X -0.03f  // Shift touch area right to match visual
-#define BUTTON_INPUT_OFFSET_Y -0.06f  // Shift touch area down to match visual
-
-// Start Button layout
-#define START_BUTTON_CENTER_X 0.88f
-#define START_BUTTON_CENTER_Y 0.14f
-#define START_BUTTON_WIDTH 0.12f
-#define START_BUTTON_HEIGHT 0.12f
-#define START_BUTTON_INPUT_OFFSET_X -0.06f
-#define START_BUTTON_INPUT_OFFSET_Y -0.06f
-
-typedef struct {
-  SDL_FingerID id;
-  float x, y;
-  bool active;
-  int ghostFrames;
-} VirtualFinger;
-
-#define MAX_TOUCH_FINGERS 10
-static VirtualFinger gFingers[MAX_TOUCH_FINGERS];
-static SDL_JoystickID gVirtualJoystickID = 0;
-static SDL_Joystick *gVirtualJoystick = NULL;
-static bool gJoystickFingerActive = false;
-static SDL_FingerID gJoystickFingerID = 0;
-static bool gTouchControlsActive = false;  // Only true after real touch event
-
-typedef struct {
-  float stickX, stickY;
-  float visualStickX, visualStickY; // Separate visual state for menu bouncing fix
-  bool btnA, btnB, btnX, btnY, btnStart;
-} VirtualInputState;
-static VirtualInputState gVirtualInput = {0};
-
+// Context-aware prehistoric touch controls state (direct touchscreen only;
+// hidden on boot on all platforms and dismissed immediately on other input).
+static TouchControllerState gTouchState;
+static TouchLayout gTouchLayout;
+static bool gTouchLayoutValid = false;
+static KeyState gTouchNeedStates[NUM_CONTROL_NEEDS];
+static float gTouchNeedAnalog[NUM_CONTROL_NEEDS];
 
 #pragma mark -
 /**********************/
 
-// Initialize virtual touch gamepad (all platforms)
-// Initialize input data structures (reset stale state)
-static void ResetTouchInput(void) {
-  gJoystickFingerActive = false;
-  gJoystickFingerID = 0;
+static const char *GetSmokeTouchPreviewMode(void) {
+  if (gCommandLine.smokeTestFrames <= 0) {
+    return NULL;
+  }
+  const char *preview = SDL_getenv("CMR_SMOKE_TOUCH_PREVIEW");
+  return (preview && preview[0]) ? preview : NULL;
+}
 
-  for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-    gFingers[i].active = false;
-    gFingers[i].ghostFrames = 0;
+static TouchConfig GetCurrentTouchConfig(void) {
+  TouchConfig cfg = {
+      .overlayMode = gGamePrefs.touchOverlayMode,
+      .racingLayout = gGamePrefs.touchRacingLayout,
+      .autoGas = gGamePrefs.touchAutoGas != 0,
+      .opacity = gGamePrefs.touchOpacity,
+      .scale = gGamePrefs.touchScale,
+  };
+
+  // On Atlantis, the submarine moves forward automatically and maps Forward /
+  // Backward to pitch down (dive) / pitch up (climb). Auto-Gas would force a
+  // permanent nosedive into the seafloor.
+  if (gIsInGame && gTrackNum == TRACK_NUM_ATLANTIS) {
+    cfg.autoGas = false;
+  }
+
+  // Smoke-only visual preview override (never mutates persisted gGamePrefs).
+  const char *preview = GetSmokeTouchPreviewMode();
+  if (preview) {
+    cfg.overlayMode = kTouchOverlayMode_Auto;
+    if (SDL_strcmp(preview, "wheel") == 0) {
+      cfg.racingLayout = kTouchRacingLayout_WheelStick;
+      cfg.autoGas = false;
+    } else if (SDL_strcmp(preview, "floating") == 0) {
+      cfg.racingLayout = kTouchRacingLayout_FloatingStick;
+      cfg.autoGas = false;
+    } else if (SDL_strcmp(preview, "arrows") == 0) {
+      cfg.racingLayout = kTouchRacingLayout_Arrows;
+      cfg.autoGas = false;
+    } else if (SDL_strcmp(preview, "autogas") == 0) {
+      cfg.racingLayout = kTouchRacingLayout_WheelStick;
+      cfg.autoGas = true;
+    }
+  }
+  return cfg;
+}
+
+static TouchContext GetCurrentTouchContext(void) {
+  const char *preview = GetSmokeTouchPreviewMode();
+  if (preview && SDL_strcmp(preview, "menu") == 0) {
+    return kTouchContext_Menu;
+  }
+  if (gIsInGame && !IsMenuOpen() && !gIsSelfRunningDemo) {
+    return kTouchContext_Racing;
+  }
+  return kTouchContext_Menu;
+}
+
+static TouchSafeInsets GetTouchSafeInsets(void) {
+  TouchSafeInsets insets = {0};
+  if (!gSDLWindow) {
+    return insets;
+  }
+  int winW = 0, winH = 0;
+  SDL_Rect safe = {0};
+  if (SDL_GetWindowSize(gSDLWindow, &winW, &winH) && winW > 0 && winH > 0 &&
+      SDL_GetWindowSafeArea(gSDLWindow, &safe) && safe.w > 0 && safe.h > 0) {
+    float fw = (float)winW;
+    float fh = (float)winH;
+    insets.left = (float)safe.x / fw;
+    insets.top = (float)safe.y / fh;
+    insets.right = (float)(winW - (safe.x + safe.w)) / fw;
+    insets.bottom = (float)(winH - (safe.y + safe.h)) / fh;
+  }
+  return insets;
+}
+
+static void RefreshTouchLayout(void) {
+  float lw = 640.0f;
+  float lh = 480.0f;
+  if (gGameView) {
+    int paneNum = GetOverlayPaneNumber();
+    if (paneNum >= 0 && paneNum < MAX_VIEWPORTS) {
+      float paneW = gGameView->panes[paneNum].logicalWidth;
+      float paneH = gGameView->panes[paneNum].logicalHeight;
+      if (paneW > 1.0f && paneH > 1.0f) {
+        lw = paneW;
+        lh = paneH;
+      }
+    }
+  }
+  TouchSafeInsets insets = GetTouchSafeInsets();
+  TouchConfig cfg = GetCurrentTouchConfig();
+  TouchControls_ComputeLayout(lw, lh, &insets, GetCurrentTouchContext(), &cfg,
+                              &gTouchLayout);
+  gTouchLayoutValid = true;
+}
+
+static void ApplySmokeTouchPreviewIfRequested(void) {
+  const char *preview = GetSmokeTouchPreviewMode();
+  if (!preview) {
+    return;
+  }
+  if (SDL_strcmp(preview, "wheel") == 0 ||
+      SDL_strcmp(preview, "floating") == 0 ||
+      SDL_strcmp(preview, "arrows") == 0 ||
+      SDL_strcmp(preview, "autogas") == 0 ||
+      SDL_strcmp(preview, "menu") == 0) {
+    gTouchState.visible = true;
+    gUserPrefersGamepad = false;
   }
 }
 
-static void InitTouchData(void) {
-  // Check for stale static state (Android process reuse)
-  if (gVirtualJoystickID != 0 && gVirtualJoystick != NULL) {
-    if (SDL_GetJoystickFromID(gVirtualJoystickID) == NULL) {
-      SDL_Log("Detected stale Virtual Joystick ID! Resetting input state.");
-      gVirtualJoystickID = 0;
-      gVirtualJoystick = NULL;
-      ResetTouchInput();
-    }
-  }
+Boolean IsTouchControlsVisible(void) {
+#if defined(__TVOS__)
+  return false;
+#else
+  TouchConfig cfg = GetCurrentTouchConfig();
+  return gTouchState.visible && !gUserPrefersGamepad &&
+         cfg.overlayMode != kTouchOverlayMode_Off &&
+         !gIsSelfRunningDemo;
+#endif
+}
+
+void HideTouchControls(void) {
+  TouchControls_Hide(&gTouchState);
+  SDL_memset(gTouchNeedAnalog, 0, sizeof(gTouchNeedAnalog));
 }
 
 // Clear all input statics that outlive a session. On Android the process can be reused (main()
 // re-runs after SDL_Quit()), so these file-scope statics survive into the next session while the
 // SDL objects they name do not. Called once per session from InitInput, before any gamepad is
-// opened -- the InitTouchData every-frame check only fires when a virtual joystick existed, which
-// misses a gamepad-only prior session and leaves gGamepads[].sdlGamepad dangling (a later
-// SDL_EVENT_GAMEPAD_ADDED would call SDL_GetGamepadID on freed memory). We overwrite the stale
-// handles rather than close them: they belong to the previous, already-torn-down SDL instance.
+// opened, overwriting stale handles that belonged to the previous, already-torn-down SDL instance.
 void ResetInputForNewSession(void) {
   SDL_memset(gGamepads, 0, sizeof(gGamepads));   // open=false, sdlGamepad=NULL for every slot
   gUserPrefersGamepad = false;
   gPlayerGamepadMappingLocked = false;
-  gTouchControlsActive = false;
-  gVirtualJoystickID = 0;
-  gVirtualJoystick = NULL;
-  SDL_memset(&gVirtualInput, 0, sizeof(gVirtualInput));
-  ResetTouchInput();
+  TouchControls_Reset(&gTouchState);
+  gTouchLayoutValid = false;
+  SDL_memset(gTouchNeedAnalog, 0, sizeof(gTouchNeedAnalog));
   InvalidateAllInputs();		// clear stale keyboard/mouse/need states (a key held at last exit would otherwise stick)
 }
 
-static void DisableVirtualJoystick(void) {
-  if (gVirtualJoystickID > 0) {
-    int gamepadSlot = GetGamepadSlotFromJoystick(gVirtualJoystickID);
-    if (gamepadSlot >= 0) {
-      CloseGamepad(gamepadSlot);
-    }
-    if (gVirtualJoystick) {
-      SDL_CloseJoystick(gVirtualJoystick);
-      gVirtualJoystick = NULL;
-    }
-    SDL_DetachVirtualJoystick(gVirtualJoystickID);
-    gVirtualJoystickID = 0;
-    gTouchControlsActive = false;
-    ResetTouchInput();
-    // Clear the injected virtual state too. After a keyboard teardown gUserPrefersGamepad
-    // stays false, so the injection sites would otherwise keep feeding the LAST touch stick/
-    // buttons into player 0 even though the virtual pad is gone.
-    SDL_memset(&gVirtualInput, 0, sizeof(gVirtualInput));
-  }
-}
-
 static void DeactivateTouchControls(bool prefersGamepad) {
-  // An inactive synthetic pad must not remain in a player slot: local-player setup
-  // counts open SDL gamepads, and would otherwise assign a player to a silent device.
-  DisableVirtualJoystick();
+  HideTouchControls();
   gUserPrefersGamepad = prefersGamepad;
 }
 
@@ -190,13 +217,13 @@ static bool SDLCALL HandleAppLifecycleEvent(void* userdata, SDL_Event* event) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
       OGL_OnAppWillEnterBackground();
       SavePlayerFile();
-      ResetTouchInput();
+      TouchControls_ClearFingers(&gTouchState);
       SetNetworkPowerMode(false);
       break;
 
     case SDL_EVENT_DID_ENTER_BACKGROUND:
       OGL_OnAppWillEnterBackground();
-      ResetTouchInput();
+      TouchControls_ClearFingers(&gTouchState);
       SetNetworkPowerMode(false);
       break;
 
@@ -224,272 +251,127 @@ void InstallInputEventWatch(void) {
     SDL_Log("Could not install application lifecycle event watch: %s", SDL_GetError());
 }
 
-// Create virtual joystick if not exists (Lazy Load)
-static void EnableVirtualJoystick(void) {
-  if (gVirtualJoystickID) return;
-
-  SDL_Log("Initializing Virtual Gamepad...");
-
-  SDL_VirtualJoystickDesc desc;
-  SDL_INIT_INTERFACE(&desc);
-  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-  desc.naxes = 6;
-  desc.nbuttons = 15;
-  desc.nhats = 1;
-  desc.vendor_id = 0x1234;
-  desc.product_id = 0x5678;
-  desc.name = "Cro-Mag Virtual Gamepad";
-
-  gVirtualJoystickID = SDL_AttachVirtualJoystick(&desc);
-  if (gVirtualJoystickID) {
-    gVirtualJoystick = SDL_OpenJoystick(gVirtualJoystickID);
-    SDL_Log("Virtual Gamepad added with ID %u", (uint32_t)gVirtualJoystickID);
-    gTouchControlsActive = true; 
-    
-    // Immediately attempt to open/assign this joystick to a player slot
-    TryOpenGamepadFromJoystick(gVirtualJoystickID);
-  } else {
-    SDL_Log("Failed to add Virtual Gamepad: %s", SDL_GetError());
-  }
-}
-
-void ValidateActiveFingers(void) {
-    int num_touch_devices = 0;
-    SDL_TouchID *touch_devices = SDL_GetTouchDevices(&num_touch_devices);
-    bool found_in_sdl[MAX_TOUCH_FINGERS] = {false};
-
-    // SDL allocates the finger array, so fetch it once per device rather than once per
-    // tracked finger. The old loop allocated up to devices*fingers arrays every frame.
-    if (touch_devices) {
-        for (int t = 0; t < num_touch_devices; t++) {
-            int num_fingers = 0;
-            SDL_Finger **fingers = SDL_GetTouchFingers(touch_devices[t], &num_fingers);
-            if (!fingers)
-                continue;
-
-            for (int f = 0; f < num_fingers; f++) {
-                for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-                    if (gFingers[i].active && fingers[f]->id == gFingers[i].id)
-                        found_in_sdl[i] = true;
-                }
-            }
-            SDL_free(fingers);
-        }
-    }
-
-    for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-        if (gFingers[i].active) {
-            if (found_in_sdl[i]) {
-                gFingers[i].ghostFrames = 0;
-            } else {
-                gFingers[i].ghostFrames++;
-            }
-
-            // If the finger claims to be active but SDL checks fail for enough frames, kill it.
-            // 10 frames @ 60hz = 166ms grace period for system gestures or transient loss.
-            if (gFingers[i].ghostFrames > 10) {
-                // SDL_Log("Ghost finger detected! ID %llu being stuck-killed", (unsigned long long)gFingers[i].id);
-                gFingers[i].active = false;
-                gFingers[i].ghostFrames = 0;
-                
-                // Also clear joystick ownership if this was the joystick finger
-                if (gJoystickFingerActive && gJoystickFingerID == gFingers[i].id) {
-                    gJoystickFingerActive = false;
-                    gJoystickFingerID = 0;
-                }
-            }
-        }
-    }
-    
-    if (touch_devices) {
-        SDL_free(touch_devices);
-    }
-}
-
-static void UpdateVirtualGamepad(void) {
-  if (!gVirtualJoystick)
+static void PruneGhostTouchFingers(void) {
+#if !defined(__TVOS__)
+  if (!gTouchState.visible) {
     return;
-    
-  ValidateActiveFingers();
+  }
 
-  float targetStickX = 0, targetStickY = 0;
-  bool btnA = false, btnB = false, btnX = false, btnY = false, btnStart = false;
-
-  // Validate joystick finger - if it's marked active but the finger isn't found,
-  // reset it (fixes stuck joystick bug)
-  if (gJoystickFingerActive) {
-    bool fingerFound = false;
-    for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-      if (gFingers[i].active && gFingers[i].id == gJoystickFingerID) {
-        fingerFound = true;
-        break;
-      }
+  bool anyActive = false;
+  for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
+    if (gTouchState.fingers[i].active) {
+      anyActive = true;
+      break;
     }
-    if (!fingerFound) {
-      gJoystickFingerActive = false;
-      gJoystickFingerID = 0;
+  }
+  if (!anyActive) {
+    return;
+  }
+
+  TouchLiveFinger liveFingers[TOUCH_MAX_FINGERS * 2];
+  int numLiveFingers = 0;
+
+  int numDevices = 0;
+  SDL_TouchID *devices = SDL_GetTouchDevices(&numDevices);
+  if (devices) {
+    for (int d = 0; d < numDevices; d++) {
+      SDL_TouchID tid = devices[d];
+      if (!TouchControls_IsDirectTouchDeviceAllowed(
+              tid, SDL_GetTouchDeviceType(tid), SDL_GetTouchDeviceName(tid))) {
+        continue;
+      }
+      int numFingers = 0;
+      SDL_Finger **fingers = SDL_GetTouchFingers(tid, &numFingers);
+      if (!fingers) {
+        continue;
+      }
+      for (int f = 0;
+           f < numFingers &&
+           numLiveFingers < (int)(sizeof(liveFingers) / sizeof(liveFingers[0]));
+           f++) {
+        liveFingers[numLiveFingers].touchId = tid;
+        liveFingers[numLiveFingers].fingerId = fingers[f]->id;
+        numLiveFingers++;
+      }
+      SDL_free(fingers);
+    }
+    SDL_free(devices);
+  }
+
+  // 10 frames @ 60 Hz (~166 ms) grace period for OS gestures or transient drops.
+  TouchControls_PruneMissingFingers(&gTouchState, liveFingers, numLiveFingers,
+                                    10);
+#endif
+}
+
+static void UpdateTouchInputNeeds(void) {
+  const TouchOutputState *out = &gTouchState.output;
+
+  bool active[NUM_CONTROL_NEEDS] = {0};
+  float analog[NUM_CONTROL_NEEDS] = {0};
+
+  if (IsTouchControlsVisible()) {
+    if (gTouchLayout.context == kTouchContext_Racing) {
+      const float kTouchSteerDeadzone = 0.08f;
+      float steer = out->steerX;
+      float mag = SDL_fabsf(steer);
+      if (mag > kTouchSteerDeadzone) {
+        float scaled = (mag - kTouchSteerDeadzone) / (1.0f - kTouchSteerDeadzone);
+        if (scaled > 1.0f) {
+          scaled = 1.0f;
+        }
+        if (steer < 0.0f) {
+          analog[kNeed_Left] = scaled;
+          active[kNeed_Left] = (scaled >= 0.35f);
+        } else {
+          analog[kNeed_Right] = scaled;
+          active[kNeed_Right] = (scaled >= 0.35f);
+        }
+      }
+
+      active[kNeed_Forward] = out->gas;
+      analog[kNeed_Forward] = out->gas ? 1.0f : 0.0f;
+
+      active[kNeed_Backward] = out->reverse;
+      analog[kNeed_Backward] = out->reverse ? 1.0f : 0.0f;
+
+      active[kNeed_Brakes] = out->brake;
+      analog[kNeed_Brakes] = out->brake ? 1.0f : 0.0f;
+
+      active[kNeed_ThrowForward] = out->throwForward;
+      analog[kNeed_ThrowForward] = out->throwForward ? 1.0f : 0.0f;
+
+      active[kNeed_ThrowBackward] = out->throwBackward;
+      analog[kNeed_ThrowBackward] = out->throwBackward ? 1.0f : 0.0f;
+
+      active[kNeed_CameraMode] = out->cameraMode;
+      analog[kNeed_CameraMode] = out->cameraMode ? 1.0f : 0.0f;
+
+      active[kNeed_RearView] = out->rearView;
+      analog[kNeed_RearView] = out->rearView ? 1.0f : 0.0f;
+
+      active[kNeed_UIPause] = out->pause;
+      analog[kNeed_UIPause] = out->pause ? 1.0f : 0.0f;
+    } else {
+      active[kNeed_UIUp] = out->uiUp;
+      active[kNeed_UIDown] = out->uiDown;
+      active[kNeed_UILeft] = out->uiLeft;
+      active[kNeed_UIRight] = out->uiRight;
+      active[kNeed_UIConfirm] = out->uiConfirm;
+      active[kNeed_UIBack] = out->uiBack;
     }
   }
 
-  // Process touch input to populate gVirtualInput for Input Injection.
-  int w, h;
-  SDL_GetWindowSize(gSDLWindow, &w, &h);
-  float aspect = (float)w / (float)h;
-
-  for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-    if (!gFingers[i].active)
-      continue;
-
-    float x = gFingers[i].x;
-    float y = gFingers[i].y;
-
-    // Check for Sticky Joystick Ownership
-    bool isJoystickFinger = false;
-    if (gJoystickFingerActive && gJoystickFingerID == gFingers[i].id) {
-      isJoystickFinger = true;
-    } else if (!gJoystickFingerActive) {
-      // Check if finger is within claim radius of joystick center
-      // CORRECTED: Apply aspect ratio to X distance for circular area in screen space
-      float dx = (x - STICK_INPUT_CENTER_X) * aspect;
-      float dy = y - STICK_INPUT_CENTER_Y;
-      float dist = SDL_sqrtf(dx * dx + dy * dy);
-      if (dist < STICK_CLAIM_RADIUS) { // Radius defined in Y-normalized units (relative to height)
-        // New claim!
-        gJoystickFingerActive = true;
-        gJoystickFingerID = gFingers[i].id;
-        isJoystickFinger = true;
-      }
-    }
-    
-    // Validate joystick finger - if it's marked active but the finger isn't found,
-    // reset it (fixes stuck joystick bug)
-    // MOVED CHECK INSIDE LOOP? No, the check was at the top. Let's update the top check too.
-
-    if (isJoystickFinger) {
-      // Calculate normalized stick deflection with aspect correction
-      // We want STICK_RADIUS_Y to represent the physical radius circle
-      float dx = (x - STICK_INPUT_CENTER_X) * aspect; 
-      float dy = y - STICK_INPUT_CENTER_Y;
-      
-      // Feature request: Reset to center if sliding out of claim area.
-      float dist = SDL_sqrtf(dx * dx + dy * dy);
-      if (dist > STICK_CLAIM_RADIUS) {
-         gJoystickFingerActive = false;
-         gJoystickFingerID = 0;
-         // Input will fall through to 0 on next frame logic (since active is false)
-         continue; 
-      }
-
-      // Normalize
-      dx /= STICK_RADIUS_Y; // Use Y radius for both for circular sensitivity
-      dy /= STICK_RADIUS_Y;
-
-      // Clamp each axis to [-1, 1] independently (or circular clamp?)
-      // Original logic clamped independently. Let's keep that but now inputs are circular-ish.
-      if (dx < -1.0f) dx = -1.0f;
-      if (dx > 1.0f) dx = 1.0f;
-      if (dy < -1.0f) dy = -1.0f;
-      if (dy > 1.0f) dy = 1.0f;
-      targetStickX = dx;
-      targetStickY = dy;
-    }
-    // Right side: Buttons
-    else if (x > 0.6f && y > 0.5f) {
-      // Use offset constants for tuning
-      float btnCenterX = BUTTON_CENTER_X + BUTTON_INPUT_OFFSET_X;
-      float btnCenterY = BUTTON_CENTER_Y + BUTTON_INPUT_OFFSET_Y;
-      
-      // Aspect correct the button distance check too?
-      // The button cluster is somewhat oval if we don't. 
-      // The limits (0.03) are hardcoded.
-      // Let's apply aspect to distance check for the "Outer Ring"
-      float dx = (x - btnCenterX) * aspect;
-      float dy = y - btnCenterY;
-      float distSq = dx * dx + dy * dy;
-      
-      // BUTTON_TOUCH_RADIUS is 0.18f.
-      if (distSq < BUTTON_TOUCH_RADIUS * BUTTON_TOUCH_RADIUS) {
-         // Re-calculate raw dx/dy for the internal quadrant checks 
-         // Note: if we aspect correct the outer ring, we should probably aspect correct the inner checks too 
-         // so the X split is physically consistent.
-         float rawDx = x - btnCenterX;
-         
-         // Quadrant check with Diagonal Split
-         // Aspect correct the X distance so the split is a true 45-degree X on screen.
-         bool vertical = SDL_fabs(dy) > SDL_fabs(rawDx * aspect);
-         
-         if (vertical) {
-            if (dy > BUTTON_DEADZONE_Y) btnA = true;
-            else if (dy < -BUTTON_DEADZONE_Y) btnY = true;
-         } else {
-            if (rawDx > BUTTON_DEADZONE_X) btnB = true;
-            else if (rawDx < -BUTTON_DEADZONE_X) btnX = true;
-         }
-      }
-    }
-    // Top Right: Start (Pause) - Rectangular Check
-    else if (x > 0.8f && y < 0.35f) { // Coarse check
-       float startCenterX = START_BUTTON_CENTER_X + START_BUTTON_INPUT_OFFSET_X;
-       float startCenterY = START_BUTTON_CENTER_Y + START_BUTTON_INPUT_OFFSET_Y;
-       
-       float halfW = START_BUTTON_WIDTH / 2.0f;
-       float halfH = START_BUTTON_HEIGHT / 2.0f;
-       
-       if (SDL_fabs(x - startCenterX) < halfW &&
-           SDL_fabs(y - startCenterY) < halfH) {
-          btnStart = true;
-       }
-    }
-  }
-
-  // Update Global Virtual Input State (for Injection into Player 1)
-  // Smoothing
-  if (gJoystickFingerActive) {
-    gVirtualInput.stickX = gVirtualInput.stickX * 0.5f + targetStickX * 0.5f;
-    gVirtualInput.stickY = gVirtualInput.stickY * 0.5f + targetStickY * 0.5f;
-    
-    // Snap close-to-zero values to clean up final rest
-    if (SDL_fabs(gVirtualInput.stickX) < 0.01f) gVirtualInput.stickX = 0;
-    if (SDL_fabs(gVirtualInput.stickY) < 0.01f) gVirtualInput.stickY = 0;
-    
-    // CAPTURE VISUAL STATE HERE BEFORE INPUT INJECTION
-    gVirtualInput.visualStickX = gVirtualInput.stickX;
-    gVirtualInput.visualStickY = gVirtualInput.stickY;
-  } else {
-    gVirtualInput.stickX = 0;
-    gVirtualInput.stickY = 0;
-    gVirtualInput.visualStickX = 0;
-    gVirtualInput.visualStickY = 0;
-  }
-  
-  gVirtualInput.btnA = btnA;
-
-  gVirtualInput.btnB = btnB;
-  gVirtualInput.btnX = btnX;
-  gVirtualInput.btnY = btnY;
-  gVirtualInput.btnStart = btnStart;
-
-  // Only send to SDL Virtual Joystick device when NOT using physical gamepad.
-  // This prevents the virtual device from conflicting with the physical one.
-  if (!gUserPrefersGamepad) {
-    SDL_SetJoystickVirtualAxis(gVirtualJoystick, SDL_GAMEPAD_AXIS_LEFTX,
-                               (int16_t)(gVirtualInput.stickX * 32767));
-    SDL_SetJoystickVirtualAxis(gVirtualJoystick, SDL_GAMEPAD_AXIS_LEFTY,
-                               (int16_t)(gVirtualInput.stickY * 32767));
-    SDL_SetJoystickVirtualButton(gVirtualJoystick, SDL_GAMEPAD_BUTTON_SOUTH,
-                                 btnA);
-    SDL_SetJoystickVirtualButton(gVirtualJoystick, SDL_GAMEPAD_BUTTON_EAST,
-                                 btnB);
-    SDL_SetJoystickVirtualButton(gVirtualJoystick, SDL_GAMEPAD_BUTTON_WEST,
-                                 btnX);
-    SDL_SetJoystickVirtualButton(gVirtualJoystick, SDL_GAMEPAD_BUTTON_NORTH,
-                                 btnY);
-    SDL_SetJoystickVirtualButton(gVirtualJoystick, SDL_GAMEPAD_BUTTON_START,
-                                 btnStart);
+  for (int i = 0; i < NUM_CONTROL_NEEDS; i++) {
+    gTouchNeedAnalog[i] = analog[i];
+    UpdateKeyState(&gTouchNeedStates[i], active[i]);
   }
 }
 
-void InvalidateNeedState(int need) { gNeedStates[need] = KEYSTATE_IGNOREHELD; }
+void InvalidateNeedState(int need) {
+  gNeedStates[need] = KEYSTATE_IGNOREHELD;
+  gTouchNeedStates[need] = KEYSTATE_IGNOREHELD;
+}
 
 void InvalidateAllInputs(void) {
   _Static_assert(1 == sizeof(KeyState),
@@ -497,6 +379,9 @@ void InvalidateAllInputs(void) {
                  "without SDL_memset()!");
 
   SDL_memset(gNeedStates, KEYSTATE_IGNOREHELD, NUM_CONTROL_NEEDS);
+  SDL_memset(gTouchNeedStates, KEYSTATE_IGNOREHELD, NUM_CONTROL_NEEDS);
+  SDL_memset(gTouchNeedAnalog, 0, sizeof(gTouchNeedAnalog));
+  gTouchState.freshTapPending = false;
   SDL_memset(gKeyboardStates, KEYSTATE_IGNOREHELD, SDL_SCANCODE_COUNT);
   SDL_memset(gMouseButtonStates, KEYSTATE_IGNOREHELD,
              NUM_SUPPORTED_MOUSE_BUTTONS);
@@ -574,11 +459,6 @@ static void UpdateGamepadSpecificInputNeeds(int gamepadNum) {
   }
 
   SDL_Gamepad *sdlGamepad = gamepad->sdlGamepad;
-  
-  // Ignore raw SDL events from the Virtual Joystick. 
-  // We use Direct Injection (below) to handle touch inputs.
-  // This ensures consistent behavior whether the Virtual Stick is in Slot 0 (Laptop) or Slot 1 (Mixed).
-  bool isVirtualDevice = (SDL_GetGamepadID(sdlGamepad) == gVirtualJoystickID);
 
   for (int needNum = 0; needNum < NUM_CONTROL_NEEDS; needNum++) {
     const InputBinding *kb = &gGamePrefs.bindings[needNum];
@@ -594,54 +474,18 @@ static void UpdateGamepadSpecificInputNeeds(int gamepadNum) {
       int type = pb->type;
 
       if (type == kInputTypeButton) {
-        // Read Physical/SDL Input (Skip if this is the Virtual Device)
-        if (!isVirtualDevice) {
-            if (0 != SDL_GetGamepadButton(sdlGamepad, pb->id)) {
-              actuation = 1;
-            }
-        }
-
-        // Inject Virtual Input (Directly) -> Only into Player 1 (Slot 0)
-        // This allows Touch to control P1 even if the Virtual Device is pushed to Slot 1.
-        if (gamepadNum == 0 && !gUserPrefersGamepad) {
-          if ((pb->id == SDL_GAMEPAD_BUTTON_SOUTH && gVirtualInput.btnA) ||
-              (pb->id == SDL_GAMEPAD_BUTTON_EAST && gVirtualInput.btnB) ||
-              (pb->id == SDL_GAMEPAD_BUTTON_WEST && gVirtualInput.btnX) ||
-              (pb->id == SDL_GAMEPAD_BUTTON_NORTH && gVirtualInput.btnY) ||
-              (pb->id == SDL_GAMEPAD_BUTTON_START && gVirtualInput.btnStart)) {
-            actuation = 1;
-          }
+        if (0 != SDL_GetGamepadButton(sdlGamepad, pb->id)) {
+          actuation = 1;
         }
       } else if (type == kInputTypeAxisPlus || type == kInputTypeAxisMinus) {
+        int16_t axis = SDL_GetGamepadAxis(sdlGamepad, pb->id);
         float value = 0;
-        
-        // Read Physical/SDL Input (Skip if this is the Virtual Device)
-        if (!isVirtualDevice) {
-            int16_t axis = SDL_GetGamepadAxis(sdlGamepad, pb->id);
 
-            // Normalize axis value to [0, 1]
-            if (type == kInputTypeAxisPlus)
-              value = axis * (1.0f / 32767.0f);
-            else
-              value = axis * (1.0f / -32768.0f);
-        }
-
-        // Inject Virtual Gamepad Axis -> Only into Player 1 (Slot 0)
-        if (gamepadNum == 0 && !gUserPrefersGamepad) {
-          if (pb->id == SDL_GAMEPAD_AXIS_LEFTX) {
-            float v = gVirtualInput.stickX;
-            if (type == kInputTypeAxisPlus && v > 0)
-              value = SDL_max(value, v);
-            else if (type == kInputTypeAxisMinus && v < 0)
-              value = SDL_max(value, -v);
-          } else if (pb->id == SDL_GAMEPAD_AXIS_LEFTY) {
-            float v = gVirtualInput.stickY;
-            if (type == kInputTypeAxisPlus && v > 0)
-              value = SDL_max(value, v);
-            else if (type == kInputTypeAxisMinus && v < 0)
-              value = SDL_max(value, -v);
-          }
-        }
+        // Normalize axis value to [0, 1]
+        if (type == kInputTypeAxisPlus)
+          value = axis * (1.0f / 32767.0f);
+        else
+          value = axis * (1.0f / -32768.0f);
 
         // Avoid magnitude bump when thumbstick is pushed past dead zone:
         // Bring magnitude from [kJoystickDeadZoneFrac, 1.0] to [0.0, 1.0].
@@ -672,10 +516,11 @@ static void UpdateGamepadSpecificInputNeeds(int gamepadNum) {
 void DoSDLMaintenance(void) {
   gTextInput[0] = '\0';
   gMouseMotionNow = false;
+  gTouchState.freshTapPending = false;
   int mouseWheelDelta = 0;
 
-  // Initialize touch input data (but don't create joystick yet on desktop)
-  InitTouchData();
+  // Keep layout fresh for finger hit-testing on this frame.
+  RefreshTouchLayout();
 
   /**********************/
   /* DO SDL MAINTENANCE */
@@ -705,43 +550,44 @@ void DoSDLMaintenance(void) {
       ExitToShell();
       return;
 
-    // Touch input handling (all platforms - hidden until activated by real touch)
-    case SDL_EVENT_FINGER_DOWN:
+    // Direct touchscreen input (strictly gated on direct touchscreens; never
+    // activated by motion, trackpads, mouse/pen-emulated touch, or external pads).
+    case SDL_EVENT_FINGER_DOWN: {
+#if !defined(__TVOS__)
+      SDL_TouchID tid = event.tfinger.touchID;
+      SDL_TouchDeviceType dtype = SDL_GetTouchDeviceType(tid);
+      const char *dname = SDL_GetTouchDeviceName(tid);
+      TouchConfig cfg = GetCurrentTouchConfig();
+      bool wasVisible = gTouchState.visible;
+      if (TouchControls_HandleFingerDown(
+              &gTouchState, &cfg, gTouchLayoutValid ? &gTouchLayout : NULL,
+              tid, dtype, dname, event.tfinger.fingerID, event.tfinger.x,
+              event.tfinger.y)) {
+        gUserPrefersGamepad = false;
+        if (!wasVisible) {
+          SDL_Log("Touch overlay activated: touchID=%llu type=%d name='%s'",
+                  (unsigned long long)tid, (int)dtype, dname ? dname : "");
+        }
+      } else {
+        static SDL_TouchID sLastRejectedTouchID = 0;
+        if (tid != sLastRejectedTouchID) {
+          sLastRejectedTouchID = tid;
+          SDL_Log("Touch FINGER_DOWN ignored: touchID=%llu type=%d name='%s' mode=%u",
+                  (unsigned long long)tid, (int)dtype, dname ? dname : "",
+                  (unsigned)cfg.overlayMode);
+        }
+      }
+#endif
+      break;
+    }
+
     case SDL_EVENT_FINGER_MOTION: {
 #if !defined(__TVOS__)
-      // Only activate touch controls from real touch events (not mouse-simulated)
-      if (event.tfinger.touchID == SDL_MOUSE_TOUCHID) break;
-
-      if (!gTouchControlsActive) {
-         EnableVirtualJoystick(); // Lazy create
-         gTouchControlsActive = true;  // Show touch controls
-      }
-      gUserPrefersGamepad = false; // Touch Reactivation
-      
-      int foundSlot = -1;
-      // Search for existing finger with this ID
-      for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-         if (gFingers[i].active && gFingers[i].id == event.tfinger.fingerID) {
-            foundSlot = i;
-            break;
-         }
-      }
-      // If not found, search for empty slot
-      if (foundSlot == -1) {
-         for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-            if (!gFingers[i].active) {
-               foundSlot = i;
-               break;
-            }
-         }
-      }
-      
-      if (foundSlot != -1) {
-          gFingers[foundSlot].id = event.tfinger.fingerID;
-          gFingers[foundSlot].x = event.tfinger.x;
-          gFingers[foundSlot].y = event.tfinger.y;
-          gFingers[foundSlot].active = true;
-      }
+      SDL_TouchID tid = event.tfinger.touchID;
+      TouchControls_HandleFingerMotion(
+          &gTouchState, gTouchLayoutValid ? &gTouchLayout : NULL, tid,
+          SDL_GetTouchDeviceType(tid), SDL_GetTouchDeviceName(tid),
+          event.tfinger.fingerID, event.tfinger.x, event.tfinger.y);
 #endif
       break;
     }
@@ -749,16 +595,8 @@ void DoSDLMaintenance(void) {
     case SDL_EVENT_FINGER_UP:
     case SDL_EVENT_FINGER_CANCELED: {
 #if !defined(__TVOS__)
-      for (int i = 0; i < MAX_TOUCH_FINGERS; i++) {
-        if (gFingers[i].active && gFingers[i].id == event.tfinger.fingerID) {
-          gFingers[i].active = false;
-          if (gJoystickFingerActive &&
-              gJoystickFingerID == event.tfinger.fingerID) {
-            gJoystickFingerActive = false;
-          }
-          break;
-        }
-      }
+      TouchControls_HandleFingerUp(&gTouchState, event.tfinger.touchID,
+                                   event.tfinger.fingerID);
 #endif
       break;
     }
@@ -768,26 +606,39 @@ void DoSDLMaintenance(void) {
       return;
 
     case SDL_EVENT_WINDOW_RESIZED:
-      // QD3D_OnWindowResized(event.window.data1, event.window.data2);
+      gTouchLayoutValid = false;
       break;
-      
+
     case SDL_EVENT_WINDOW_FOCUS_LOST:
     case SDL_EVENT_WINDOW_MINIMIZED:
-      // Reset touch state to prevents buttons/joystick getting stuck
-      ResetTouchInput();
+      // Reset active touch fingers to prevent stuck controls across focus loss.
+      TouchControls_ClearFingers(&gTouchState);
       break;
 
     case SDL_EVENT_TEXT_INPUT:
       SDL_snprintf(gTextInput, sizeof(gTextInput), "%s", event.text.text);
       break;
 
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+      if (event.button.which != SDL_TOUCH_MOUSEID) {
+        DeactivateTouchControls(false);
+      }
+      break;
+
     case SDL_EVENT_MOUSE_MOTION:
-      gMouseMotionNow = true;
+      if (event.motion.which != SDL_TOUCH_MOUSEID) {
+        gMouseMotionNow = true;
+        TouchControls_HandleMouseMotion(&gTouchState, event.motion.xrel,
+                                        event.motion.yrel);
+      }
       break;
 
     case SDL_EVENT_MOUSE_WHEEL:
       mouseWheelDelta += event.wheel.y;
       mouseWheelDelta += event.wheel.x;
+      if (event.wheel.which != SDL_TOUCH_MOUSEID) {
+        DeactivateTouchControls(false);
+      }
       break;
 
     case SDL_EVENT_GAMEPAD_ADDED:
@@ -803,39 +654,36 @@ void DoSDLMaintenance(void) {
       break;
 
     case SDL_EVENT_KEY_DOWN:
-      // Ignore OS key auto-repeat: a held key shouldn't keep tearing the touch pad down
-      // (and, on a touch device, re-tearing it every repeat while the player is typing).
+      // Ignore OS key auto-repeat so a held key doesn't spam teardowns.
       if (!event.key.repeat) {
         DeactivateTouchControls(false);
       }
       break;
 
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
-      // Switch away from touch on a real button PRESS only. Releasing a button (BUTTON_UP)
-      // is not an intent to use the gamepad and used to trigger a spurious teardown.
-      bool isVirtual = (event.gdevice.which == gVirtualJoystickID);
-      if (!isVirtual) {
-        DeactivateTouchControls(true);
-      }
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+      DeactivateTouchControls(true);
       break;
-    }
 
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
-      bool isVirtual = false;
-      if (event.gaxis.which == gVirtualJoystickID)
-        isVirtual = true;
-      
-      if (!isVirtual &&
-          SDL_abs(event.gaxis.value) > 3000) { // Deadzone check & ID check
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+      if (SDL_abs(event.gaxis.value) > 4000) {
         DeactivateTouchControls(true);
       }
       break;
-    }
     }
   }
 
-  // Update virtual gamepad every frame (handles smoothing/auto-repeat)
-  UpdateVirtualGamepad();
+  // Smoke-only visual preview hook (no-op unless --smoke-test-frames + env set).
+  ApplySmokeTouchPreviewIfRequested();
+  RefreshTouchLayout();
+
+  // Prune any stuck/ghost touch fingers and evaluate touch outputs for this frame.
+  PruneGhostTouchFingers();
+  {
+    TouchConfig cfg = GetCurrentTouchConfig();
+    TouchControls_Evaluate(&gTouchState, &cfg, &gTouchLayout);
+  }
+  UpdateTouchInputNeeds();
 
   // Refresh the state of each individual keyboard key
   UpdateRawKeyboardStates();
@@ -903,6 +751,10 @@ Boolean GetNeedState(int needID, int playerID) {
   GAME_ASSERT(needID >= 0);
   GAME_ASSERT(needID < NUM_CONTROL_NEEDS);
 
+  if (playerID == 0 && (gTouchNeedStates[needID] & KEYSTATE_ACTIVE_BIT)) {
+    return true;
+  }
+
   const Gamepad *gamepad = &gGamepads[playerID];
 
   if (gamepad->open && (gamepad->needStates[needID] & KEYSTATE_ACTIVE_BIT)) {
@@ -921,6 +773,10 @@ Boolean GetNeedStateAnyP(int needID) {
   GAME_ASSERT(needID >= 0);
   GAME_ASSERT(needID < NUM_CONTROL_NEEDS);
 
+  if (gTouchNeedStates[needID] & KEYSTATE_ACTIVE_BIT) {
+    return true;
+  }
+
   for (int i = 0; i < MAX_LOCAL_PLAYERS; i++) {
     if (gGamepads[i].open &&
         (gGamepads[i].needStates[needID] & KEYSTATE_ACTIVE_BIT)) {
@@ -937,6 +793,10 @@ Boolean GetNewNeedState(int needID, int playerID) {
   GAME_ASSERT(playerID < MAX_LOCAL_PLAYERS);
   GAME_ASSERT(needID >= 0);
   GAME_ASSERT(needID < NUM_CONTROL_NEEDS);
+
+  if (playerID == 0 && gTouchNeedStates[needID] == KEYSTATE_PRESSED) {
+    return true;
+  }
 
   const Gamepad *gamepad = &gGamepads[playerID];
 
@@ -955,6 +815,10 @@ Boolean GetNewNeedState(int needID, int playerID) {
 Boolean GetNewNeedStateAnyP(int needID) {
   GAME_ASSERT(needID >= 0);
   GAME_ASSERT(needID < NUM_CONTROL_NEEDS);
+
+  if (gTouchNeedStates[needID] == KEYSTATE_PRESSED) {
+    return true;
+  }
 
   for (int i = 0; i < MAX_LOCAL_PLAYERS; i++) {
     if (gGamepads[i].open &&
@@ -975,9 +839,13 @@ static float GetAnalogValue(int needID, int playerID) {
 
   const Gamepad *gamepad = &gGamepads[playerID];
 
-  return ResolveAnalogInput(gNeedStates[needID],
-                            gNumLocalPlayers <= 1 || gamepad->fallbackToKeyboard,
-                            gamepad->open, gamepad->needAnalog[needID]);
+  float value = ResolveAnalogInput(
+      gNeedStates[needID], gNumLocalPlayers <= 1 || gamepad->fallbackToKeyboard,
+      gamepad->open, gamepad->needAnalog[needID]);
+  if (playerID == 0 && gTouchNeedAnalog[needID] > value) {
+    value = gTouchNeedAnalog[needID];
+  }
+  return value;
 }
 
 float GetNeedAxis1D(int negativeNeedID, int positiveNeedID, int playerID) {
@@ -1058,6 +926,10 @@ Boolean IsAnyNewInput(void)
 		}
 	}
 
+	// Check direct touchscreen tap (e.g. dismissing the attract-mode demo)
+	if (TouchControls_ConsumeFreshTap(&gTouchState))
+		return true;
+
 	return false;
 }
 
@@ -1077,7 +949,10 @@ Boolean UserWantsOut(void) {
   if (!gIsInGame && GetNewNeedStateAnyP(kNeed_UIPause)) {
     return true;
   }
-  //		|| GetNewClickState(SDL_BUTTON_LEFT)
+  // Direct touchscreen tap dismisses splash/help/credits/win screens cleanly.
+  if (!gIsInGame && TouchControls_ConsumeFreshTap(&gTouchState)) {
+    return true;
+  }
   return false;
 }
 
@@ -1168,64 +1043,19 @@ static SDL_Gamepad *TryOpenGamepadFromJoystick(SDL_JoystickID joystickID) {
       return NULL;
   }
 
-  // Check if we are opening the Virtual Gamepad
-  bool isVirtual = (joystickID == gVirtualJoystickID);
+  // Slot Allocation Logic (remotes go in the highest free slot so real gamepads take P1)
+  const char *name = SDL_GetJoystickNameForID(joystickID);
+  bool isRemote = (name && SDL_strstr(name, "Remote") != NULL);
 
-  // Slot Allocation Logic
-  if (isVirtual) {
-     gamepadSlot = FindFreeGamepadSlot();
+  if (isRemote) {
+    for (int i = MAX_LOCAL_PLAYERS - 1; i >= 0; i--) {
+      if (!gGamepads[i].open) {
+        gamepadSlot = i;
+        break;
+      }
+    }
   } else {
-    // Physical gamepads take priority over the synthetic touch pad. Keep the touch pad
-    // in a high slot when possible, and evict it synchronously if all four slots fill.
-    int virtualSlot = GetGamepadSlotFromJoystick(gVirtualJoystickID);
-    if (virtualSlot == 0) {
-      SDL_Log("Physical Gamepad detected! Moving Virtual Gamepad from Slot 0 "
-              "to make room...");
-
-      // Find a new home for the Virtual Gamepad (high slot)
-      int newVirtualSlot = -1;
-      for (int i = MAX_LOCAL_PLAYERS - 1; i > 0; i--) {
-        if (!gGamepads[i].open) {
-          newVirtualSlot = i;
-          break;
-        }
-      }
-
-      if (newVirtualSlot > 0) {
-        // Move the struct data
-        gGamepads[newVirtualSlot] = gGamepads[0];
-        SDL_SetGamepadPlayerIndex(gGamepads[newVirtualSlot].sdlGamepad,
-                                  newVirtualSlot);
-
-        // Zero out Slot 0 (but don't Close/Display message, just clear struct)
-        SDL_memset(&gGamepads[0], 0, sizeof(Gamepad));
-
-        virtualSlot = newVirtualSlot;
-
-        SDL_Log("Virtual Gamepad moved to Slot %d", newVirtualSlot);
-      }
-    }
-
-    // Standard "First Free" search
-    const char *name = SDL_GetJoystickNameForID(joystickID);
-    bool isRemote = (name && SDL_strstr(name, "Remote") != NULL);
-
-    if (isRemote) {
-       for (int i = MAX_LOCAL_PLAYERS - 1; i >= 0; i--) {
-        if (!gGamepads[i].open) {
-          gamepadSlot = i;
-          break;
-        }
-      }
-    } else {
-      gamepadSlot = FindFreeGamepadSlot();
-    }
-
-    if (gamepadSlot < 0 && virtualSlot >= 0) {
-      SDL_Log("All physical gamepad slots are needed; detaching the virtual pad.");
-      gamepadSlot = virtualSlot;
-      DisableVirtualJoystick();
-    }
+    gamepadSlot = FindFreeGamepadSlot();
   }
 
   if (gamepadSlot < 0) {
@@ -1473,23 +1303,19 @@ void ResetDefaultMouseBindings(void) {
   }
 }
 
-// Debug helpers implemented inline below to avoid unused function warnings
-// (Cleaned up unused static functions)
-
-// Virtual gamepad rendering (all platforms, shown when touch is activated)
+// Context-aware prehistoric touch overlay renderer.
 void DrawVirtualGamepad(void) {
-  // Check if assets are loaded and if we are in the overlay pass
-  if (gAtlases[SPRITE_GROUP_GAMEPAD] == NULL || !gDrawingOverlayPane)
-    return;
-
-  // Hide if touch controls not activated or user prefers physical gamepad
-  if (!gTouchControlsActive || gUserPrefersGamepad) {
+  if (gAtlases[SPRITE_GROUP_GAMEPAD] == NULL || !gDrawingOverlayPane) {
     return;
   }
 
-  int paneNum = GetOverlayPaneNumber();
-  float lw = gGameView->panes[paneNum].logicalWidth;
-  float lh = gGameView->panes[paneNum].logicalHeight;
+  if (!IsTouchControlsVisible()) {
+    return;
+  }
+
+  if (!gTouchLayoutValid) {
+    RefreshTouchLayout();
+  }
 
   // Set 2D projection for overlay
   OGL_PushState();
@@ -1498,152 +1324,61 @@ void DrawVirtualGamepad(void) {
   OGL_SetDepthMask(false);
   OGL_SetCullFace(false);
   OGL_DisableLighting();
-  glDisable(GL_DITHER);
   OGL_SetBlend(true);
   OGL_SetBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   OGL_SetAlphaTest(false);
 
-  gGlobalTransparency = 0.5f;
+  const uint32_t flags = kTextMeshKeepCurrentProjection;
+  const uint8_t opacityLevel = gGamePrefs.touchOpacity;
+  const OGLColorRGB kIdleTint = {0.93f, 0.93f, 0.95f};
+  const OGLColorRGB kPressedTint = {1.0f, 1.0f, 1.0f};
 
-  uint32_t flags = kTextMeshKeepCurrentProjection;
+  // Steering stick (Wheel Stick or Floating Stick)
+  if (gTouchLayout.stick.enabled) {
+    const TouchStickSpec *st = &gTouchLayout.stick;
+    const bool active = gTouchState.stickFingerActive;
+    float baseX = (st->floating && active) ? gTouchState.stickAnchorX : st->restX;
+    float baseY = (st->floating && active) ? gTouchState.stickAnchorY : st->restY;
 
-  // Use gVirtualInput for visual feedback (synced with sticky joystick logic)
-  // Use VISUAL stick state to prevent bounces
-  float stickX = gVirtualInput.visualStickX;
-  float stickY = gVirtualInput.visualStickY;
-  bool btnA = gVirtualInput.btnA;
-  bool btnB = gVirtualInput.btnB;
-  bool btnX = gVirtualInput.btnX;
-  bool btnY = gVirtualInput.btnY;
+    float alpha = TouchControls_GetOpacityAlpha(opacityLevel, active);
+    if (st->floating && !active) {
+      alpha *= 0.55f;
+    }
 
-  // Stick position using STICK_* constants for consistency with input logic
-  // Convert normalized coordinates to screen space (centered projection)
-  float sx = (-0.5f + STICK_VISUAL_CENTER_X) * lw;
-  float sy = (-0.5f + STICK_VISUAL_CENTER_Y) * lh;
-  
-  // Calculate visual nub displacement using separate X/Y radii for proper scaling
-  float nubOffsetX = STICK_VISUAL_RADIUS_X * lw;
-  float nubOffsetY = STICK_VISUAL_RADIUS_Y * lh;
-  
-  DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_StickBase, sx, sy, 0.3f,
-              0.3f, 0, flags);
-  DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_StickNub, 
-              sx + stickX * nubOffsetX,
-              sy + stickY * nubOffsetY, 0.4f, 0.4f, 0, flags);
+    float ringScale = st->ringDiameter / TOUCH_SPRITE_CELL_SIZE;
+    float nubScale =
+        (st->nubDiameter / TOUCH_SPRITE_CELL_SIZE) * (active ? 0.94f : 1.0f);
 
-  // Buttons (centered at normalized BUTTON_CENTER_X, BUTTON_CENTER_Y)
-  float bx = (-0.5f + BUTTON_CENTER_X) * lw;
-  float by = (-0.5f + BUTTON_CENTER_Y) * lh;
-  float bsp = 55.0f;
+    gGlobalTransparency = alpha;
+    gGlobalColorFilter = active ? kPressedTint : kIdleTint;
+    DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_StickBase, baseX, baseY,
+                ringScale, ringScale, 0, flags);
+    DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_StickNub,
+                baseX + gTouchState.stickX * st->maxTravel,
+                baseY + gTouchState.stickY * st->maxTravel, nubScale, nubScale,
+                0, flags);
+  }
 
-  gGlobalColorFilter =
-      btnA ? (OGLColorRGB){0.5f, 1.0f, 0.5f} : (OGLColorRGB){1, 1, 1};
-  DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_ButtonA, bx, by + bsp,
-              0.3f, 0.3f, 0, flags);
+  // Context-aware buttons (Menu D-pad/Confirm/Back or Racing pedals/weapons/utility)
+  for (int i = 0; i < gTouchLayout.numButtons; i++) {
+    const TouchButtonSpec *btn = &gTouchLayout.buttons[i];
+    bool pressed = (btn->control > kTouchControl_None &&
+                    btn->control < NUM_TOUCH_CONTROLS)
+                       ? gTouchState.controlPressed[btn->control]
+                       : false;
 
-  gGlobalColorFilter =
-      btnB ? (OGLColorRGB){1.0f, 0.5f, 0.5f} : (OGLColorRGB){1, 1, 1};
-  DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_ButtonB, bx + bsp, by,
-              0.3f, 0.3f, 0, flags);
+    float alpha = TouchControls_GetOpacityAlpha(opacityLevel, pressed);
+    float scale =
+        (btn->diameter / TOUCH_SPRITE_CELL_SIZE) * (pressed ? 0.92f : 1.0f);
 
-  gGlobalColorFilter =
-      btnX ? (OGLColorRGB){0.5f, 0.5f, 1.0f} : (OGLColorRGB){1, 1, 1};
-  DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_ButtonX, bx - bsp, by,
-              0.3f, 0.3f, 0, flags);
-
-  gGlobalColorFilter =
-      btnY ? (OGLColorRGB){1.0f, 1.0f, 0.5f} : (OGLColorRGB){1, 1, 1};
-  DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_ButtonY, bx, by - bsp,
-              0.3f, 0.3f, 0, flags);
-
-  // Start button: Fixed position
-  float startX = (-0.5f + START_BUTTON_CENTER_X) * lw;
-  float startY = (-0.5f + START_BUTTON_CENTER_Y) * lh;
-  
-  DrawSprite2(SPRITE_GROUP_GAMEPAD, GAMEPAD_SObjType_ButtonStart, startX,
-              startY, 0.3f, 0.3f, 0, flags);
+    gGlobalTransparency = alpha;
+    gGlobalColorFilter = pressed ? kPressedTint : kIdleTint;
+    DrawSprite2(SPRITE_GROUP_GAMEPAD, btn->spriteId, btn->cx, btn->cy, scale,
+                scale, 0, flags);
+  }
 
   gGlobalColorFilter = (OGLColorRGB){1, 1, 1};
   gGlobalTransparency = 1.0f;
-
-#if TOUCH_DEBUG_LINES
-    // DEBUG: Draw Input Catchment Areas
-    // ---------------------------------
-    float inputSx = (-0.5f + STICK_INPUT_CENTER_X) * lw;
-    float inputSy = (-0.5f + STICK_INPUT_CENTER_Y) * lh;
-    const int segments = 32;
-    OGLImmediateVertex circleVerts[32];
-
-    // Joystick Claim Radius (Yellow)
-    OGL_SetTexturing(false);
-    OGL_SetColor(1, 1, 0, 1);
-    float r_px = STICK_CLAIM_RADIUS * lh;
-    for (int i = 0; i < segments; i++) {
-      float angle = 2.0f * 3.14159f * i / segments;
-      circleVerts[i] = (OGLImmediateVertex){
-          inputSx + r_px * SDL_cosf(angle), inputSy + r_px * SDL_sinf(angle), 0,
-          0, 0, 1, 1, 0, 1};
-    }
-    OGL_DrawLines(circleVerts, segments, GL_LINE_LOOP, false);
-
-    // Joystick Output Range (Red)
-    OGL_SetColor(1, 0, 0, 1);
-    float outputR_px = STICK_RADIUS_Y * lh;
-    for (int i = 0; i < segments; i++) {
-      float angle = 2.0f * 3.14159f * i / segments;
-      circleVerts[i] = (OGLImmediateVertex){
-          inputSx + outputR_px * SDL_cosf(angle),
-          inputSy + outputR_px * SDL_sinf(angle), 0, 0, 0, 1, 0, 0, 1};
-    }
-    OGL_DrawLines(circleVerts, segments, GL_LINE_LOOP, false);
-
-    // Button Areas (Green) - Outer Ring
-    OGL_SetColor(0, 1, 0, 1);
-    float btnTouchX = (-0.5f + BUTTON_CENTER_X + BUTTON_INPUT_OFFSET_X) * lw;
-    float btnTouchY = (-0.5f + BUTTON_CENTER_Y + BUTTON_INPUT_OFFSET_Y) * lh;
-    float btnR_px = BUTTON_TOUCH_RADIUS * lh;
-    for (int i = 0; i < segments; i++) {
-      float angle = 2.0f * 3.14159f * i / segments;
-      circleVerts[i] = (OGLImmediateVertex){
-          btnTouchX + btnR_px * SDL_cosf(angle),
-          btnTouchY + btnR_px * SDL_sinf(angle), 0, 0, 0, 0, 1, 0, 1};
-    }
-    OGL_DrawLines(circleVerts, segments, GL_LINE_LOOP, false);
-
-    // Button Deadzones (Red Lines)
-    OGL_SetColor(1, 0, 0, 1);
-    float diagLen_px = btnR_px;
-    const OGLImmediateVertex diagLines[8] = {
-        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
-        {btnTouchX + diagLen_px, btnTouchY + diagLen_px, 0, 0, 0, 1, 0, 0, 1},
-        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
-        {btnTouchX + diagLen_px, btnTouchY - diagLen_px, 0, 0, 0, 1, 0, 0, 1},
-        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
-        {btnTouchX - diagLen_px, btnTouchY + diagLen_px, 0, 0, 0, 1, 0, 0, 1},
-        {btnTouchX, btnTouchY, 0, 0, 0, 1, 0, 0, 1},
-        {btnTouchX - diagLen_px, btnTouchY - diagLen_px, 0, 0, 0, 1, 0, 0, 1},
-    };
-    OGL_DrawLines(diagLines, 8, GL_LINES, false);
-
-    // Start Button Area (Blue) - Rectangular
-    OGL_SetColor(0, 0, 1, 1);
-    float startHalfW_px = (START_BUTTON_WIDTH / 2.0f) * lw;
-    float startHalfH_px = (START_BUTTON_HEIGHT / 2.0f) * lh;
-    float startCx_px =
-        (-0.5f + START_BUTTON_CENTER_X + START_BUTTON_INPUT_OFFSET_X) * lw;
-    float startCy_px =
-        (-0.5f + START_BUTTON_CENTER_Y + START_BUTTON_INPUT_OFFSET_Y) * lh;
-    const OGLImmediateVertex startRect[4] = {
-        {startCx_px - startHalfW_px, startCy_px - startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
-        {startCx_px + startHalfW_px, startCy_px - startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
-        {startCx_px + startHalfW_px, startCy_px + startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
-        {startCx_px - startHalfW_px, startCy_px + startHalfH_px, 0, 0, 0, 0, 0, 1, 1},
-    };
-    OGL_DrawLines(startRect, 4, GL_LINE_LOOP, false);
-    OGL_SetTexturing(true);
-    OGL_SetColor(1, 1, 1, 1);
-#endif
-
   OGL_SetBlend(false);
   OGL_SetDepthMask(true);
   OGL_PopState();

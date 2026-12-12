@@ -763,6 +763,11 @@ static PrefsType ValidPrefs(void)
 	prefs.gamepadRumble = true;
 	prefs.cpuFill = true;
 	prefs.playerLimit = MAX_PLAYERS;
+	prefs.touchOverlayMode = kTouchOverlayMode_Auto;
+	prefs.touchRacingLayout = kTouchRacingLayout_WheelStick;
+	prefs.touchAutoGas = false;
+	prefs.touchOpacity = kTouchOpacity_Medium;
+	prefs.touchScale = kTouchScale_Medium;
 	prefs.bindings[0].key[0] = SDL_SCANCODE_SPACE;
 	prefs.bindings[0].pad[0] = (PadBinding){kInputTypeButton, SDL_GAMEPAD_BUTTON_SOUTH};
 	prefs.bindings[1].pad[0] = (PadBinding){kInputTypeAxisPlus, SDL_GAMEPAD_AXIS_LEFTX};
@@ -803,6 +808,11 @@ static void TestPrefsSanitization(void)
 	CHECK_REPAIR(playerLimit, PLAYER_LIMIT_ORIGINAL + 1);
 	CHECK_REPAIR(playerLimit, MAX_PLAYERS + 1);
 	CHECK_REPAIR(playerLimit, 255);
+	CHECK_REPAIR(touchOverlayMode, NUM_TOUCH_OVERLAY_MODES);
+	CHECK_REPAIR(touchRacingLayout, NUM_TOUCH_RACING_LAYOUTS);
+	CHECK_REPAIR(touchAutoGas, 2);
+	CHECK_REPAIR(touchOpacity, NUM_TOUCH_OPACITY_LEVELS);
+	CHECK_REPAIR(touchScale, NUM_TOUCH_SCALE_LEVELS);
 
 #undef CHECK_REPAIR
 

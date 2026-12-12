@@ -176,13 +176,82 @@ ObjNode			*gInfobarIconObjs[MAX_SPLITSCREENS][NUM_INFOBAR_ICONTYPES][MAX_SUBICON
 
 /********************* INFOBAR ICON POSITIONING ****************************/
 
-#define GetIconScale(iconID) (gIconInfo[iconID].scale)
-#define GetIconXSpacing(iconID) (gIconInfo[iconID].xSpacing)
+// When the touch overlay is visible in a single-player race, relocate bottom-edge
+// HUD elements (minimap, lap counter, race/lap timers) and top-right HUD clusters
+// out from under thumb zones and the top-right utility row. Desktop, gamepad, and
+// split-screen HUD positions remain 100% untouched.
+static const IconPlacement* GetIconPlacement(int iconID)
+{
+	if (gNumSplitScreenPanes == 1 && IsTouchControlsVisible())
+	{
+		switch (iconID)
+		{
+			case ICON_MAP:
+			{
+				static const IconPlacement kTouchMap = { kAnchorTopRight, -82, 168, 0.44f, 0 };
+				return &kTouchMap;
+			}
+			case ICON_LAP:
+			{
+				static const IconPlacement kTouchLap = { kAnchorTopLeft, 42, 118, 0.8f, 0 };
+				return &kTouchLap;
+			}
+			case ICON_RACETIMER1:
+			{
+				static const IconPlacement kTouchRaceTimer1 = { kAnchorTopLeft, 86, 124, 0.4f, 0 };
+				return &kTouchRaceTimer1;
+			}
+			case ICON_RACETIMER2:
+			{
+				static const IconPlacement kTouchRaceTimer2 = { kAnchorTopLeft, 14, 112, 0.6f, 0 };
+				return &kTouchRaceTimer2;
+			}
+			case ICON_LAPTIMER:
+			{
+				static const IconPlacement kTouchLapTimer = { kAnchorTopLeft, 14, 142, 0.3f, 0 };
+				return &kTouchLapTimer;
+			}
+			case ICON_POWTIMER:
+			{
+				static const IconPlacement kTouchPowTimer = { kAnchorTopLeft, 29, 204, 0.8f, 0 };
+				return &kTouchPowTimer;
+			}
+			case ICON_TOKEN:
+			{
+				static const IconPlacement kTouchToken = { kAnchorTopRight, -196, 82, 0.4f, 26 };
+				return &kTouchToken;
+			}
+			case ICON_TIMER:
+			{
+				static const IconPlacement kTouchTimer = { kAnchorTopRight, -118, 92, 1.0f, 125 };
+				return &kTouchTimer;
+			}
+			case ICON_TIMERINDEX:
+			{
+				static const IconPlacement kTouchTimerIndex = { kAnchorTopRight, -166, 92, 0.6f, 106 };
+				return &kTouchTimerIndex;
+			}
+			case ICON_FLAG:
+			{
+				static const IconPlacement kTouchFlag = { kAnchorTopRight, 19-6*36, 92, 0.5f, 32 };
+				return &kTouchFlag;
+			}
+			default:
+				break;
+		}
+	}
+
+	return &gIconInfo[iconID];
+}
+
+#define GetIconScale(iconID) (GetIconPlacement(iconID)->scale)
+#define GetIconXSpacing(iconID) (GetIconPlacement(iconID)->xSpacing)
 
 static float GetIconX(Byte whichPane, int iconID)
 {
-	int anchor = gIconInfo[iconID].anchor;
-	float dx = gIconInfo[iconID].xFromAnchor;
+	const IconPlacement* placement = GetIconPlacement(iconID);
+	int anchor = placement->anchor;
+	float dx = placement->xFromAnchor;
 	float lw = gGameView->panes[whichPane].logicalWidth;
 
 	switch (anchor & (kAnchorLeft | kAnchorRight))
@@ -200,8 +269,9 @@ static float GetIconX(Byte whichPane, int iconID)
 
 static float GetIconY(Byte whichPane, int iconID)
 {
-	int anchor = gIconInfo[iconID].anchor;
-	float dy = gIconInfo[iconID].yFromAnchor;
+	const IconPlacement* placement = GetIconPlacement(iconID);
+	int anchor = placement->anchor;
+	float dy = placement->yFromAnchor;
 	float lh = gGameView->panes[whichPane].logicalHeight;
 
 	switch (anchor & (kAnchorTop | kAnchorBottom))
