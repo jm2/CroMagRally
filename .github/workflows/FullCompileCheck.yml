@@ -118,6 +118,7 @@ jobs:
           CC=clang CXX=clang++ cmake -S . -B build-gles3 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SDL_FROM_SOURCE=ON -DCMR_USE_GLES3=ON
           cmake --build build-gles3 --target CroMagRally --parallel 2
           python3 Tests/StartupSmokeTests.py build-gles3/CroMagRally
+          python3 Tests/VerifySmokeFrames.py build/CroMagRally build-gles3/CroMagRally
 
   # Debian provides a packaged SDL3, allowing dpkg-shlibdeps to resolve the
   # external runtime and tests to inspect both supported DEB layouts, then

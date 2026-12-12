@@ -524,7 +524,7 @@ int	numChildren,i;
 
 /******************** MO: DRAW GEOMETRY - VERTEX ARRAY *************************/
 
-void MO_DrawGeometry_VertexArray(const MOVertexArrayData *data)
+void MO_DrawGeometry_VertexArray(MOVertexArrayData *data)
 {
 	if (!data || data->numPoints <= 0 || data->numTriangles <= 0)
 		return;
@@ -550,15 +550,22 @@ void MO_DrawGeometry_VertexArray(const MOVertexArrayData *data)
 			/* DRAW IT */
 			/***********/
 
-	OGL_DrawVertexArray(
-		data->points,
-		data->normals,
-		data->uvs,
-		data->colorsFloat,
-		data->colorsByte,
-		data->numPoints,
-		&data->triangles[0].vertexIndices[0],
-		data->numTriangles * 3);
+	if (data->gpuStatic)
+	{
+		OGL_DrawStaticVertexArray(data);
+	}
+	else
+	{
+		OGL_DrawVertexArray(
+			data->points,
+			data->normals,
+			data->uvs,
+			data->colorsFloat,
+			data->colorsByte,
+			data->numPoints,
+			&data->triangles[0].vertexIndices[0],
+			data->numTriangles * 3);
+	}
 
 	if (OGL_CheckError())
 		DoFatalAlert("MO_DrawGeometry_VertexArray: OGL_DrawVertexArray");
@@ -903,6 +910,10 @@ MOPictureData *data = &obj->objectData;
 
 void MO_DisposeObject_Geometry_VertexArray(MOVertexArrayData *data)
 {
+		/* RELEASE ANY STATIC GPU BUFFERS */
+
+	OGL_DisposeStaticVertexArray(data);
+
 		/* DEREFERENCE ANY MATERIALS */
 
 	int numMaterials = data->numMaterials;
@@ -982,6 +993,15 @@ int	i,n,s;
 			/***********************************/
 
 	outData->numMaterials = n = inData->numMaterials;
+	outData->gpuStatic = false;
+	outData->gpuDirty = false;
+	outData->gpuVBO = 0;
+	outData->gpuEBO = 0;
+	outData->gpuContextGen = 0;
+	outData->gpuNormOff = 0;
+	outData->gpuUVOff = 0;
+	outData->gpuColFloatOff = 0;
+	outData->gpuColByteOff = 0;
 
 	for (i = 0; i < n; i++)
 	{
@@ -1365,6 +1385,13 @@ MOVertexArrayObject	*vObj;
 	numPoints = data->numPoints;					// get # points
 
 			/* OFFSET THE UV'S */
+
+	if (data->gpuStatic)
+	{
+		// Scrolling meshes (e.g. liquids) mutate UVs every frame; switch to streaming.
+		OGL_DisposeStaticVertexArray(data);
+		data->gpuStatic = false;
+	}
 
 	for (i = 0; i < numPoints; i++)
 	{

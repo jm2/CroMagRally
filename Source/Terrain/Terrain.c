@@ -277,6 +277,7 @@ void CreateSuperTileMemoryList(void) {
   if (gSuperTileMeshData == nil)
     DoFatalAlert(
         "CreateSuperTileMemoryList: AllocPtr failed - gSuperTileMeshData");
+  SDL_memset(gSuperTileMeshData, 0, sizeof(MOVertexArrayData) * MAX_SUPERTILES);
 
   /* ALLOC POINTS FOR ALL SUPERTILES */
 
@@ -339,6 +340,8 @@ void CreateSuperTileMemoryList(void) {
     meshPtr->colorsByte = nil;
     meshPtr->colorsFloat = nil;
     meshPtr->triangles = triPtr;
+    meshPtr->gpuStatic = true;
+    meshPtr->gpuDirty = true;
 
     /* SET UV & COLOR VALUES */
 
@@ -373,8 +376,12 @@ void DisposeSuperTileMemoryList(void) {
 
   /* NUKE ALL MASTER ARRAYS WHICH WILL FREE UP ALL SUPERTILE MEMORY */
 
-  if (gSuperTileMeshData)
+  if (gSuperTileMeshData) {
+    for (int i = 0; i < MAX_SUPERTILES; i++) {
+      OGL_DisposeStaticVertexArray(&gSuperTileMeshData[i]);
+    }
     SafeDisposePtr((Ptr)gSuperTileMeshData);
+  }
   gSuperTileMeshData = nil;
 
   if (gSuperTileCoords)
@@ -457,6 +464,7 @@ static uint16_t BuildTerrainSuperTile(long startCol, long startRow) {
 
   meshData =
       gSuperTileMemoryList[superTileNum].meshData; // get ptr to mesh data
+  meshData->gpuDirty = true;
   triangleList = meshData->triangles; // get ptr to triangle index list
   vertexPointList = meshData->points; // get ptr to points list
 
