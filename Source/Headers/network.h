@@ -102,9 +102,15 @@ _Static_assert(NET_MAX_INPUT_DEPTH <= 255, "target depth must fit its uint8_t wi
 // factor x per 60 Hz frame becomes x^(60/SIM_TICK_HZ) per tick. Written out as literals
 // so every peer uses bit-identical values (no libm at run time); Tests/FixedTickTests.c
 // checks them against the formula.
+#if SIM_TICK_HZ == 120
 #define NET_SYNC_PULL_PER_TICK			0.10557281f		// 1 - (1 - 0.2)^(60/120): client rubber-band pull toward the host
 #define NET_SUB_ANALOG_DECAY_PER_TICK	0.94868330f		// 0.9^(60/120): host's coasting decay of a silent client's steering
-_Static_assert(SIM_TICK_HZ == 120, "recompute NET_SYNC_PULL_PER_TICK and NET_SUB_ANALOG_DECAY_PER_TICK for this tick rate");
+#elif SIM_TICK_HZ == 60
+#define NET_SYNC_PULL_PER_TICK			0.2f			// the 60 Hz tuning itself (A/B build)
+#define NET_SUB_ANALOG_DECAY_PER_TICK	0.9f
+#else
+#error "add NET_SYNC_PULL_PER_TICK and NET_SUB_ANALOG_DECAY_PER_TICK for this SIM_TICK_HZ"
+#endif
 
 #define NET_SUB_DECAY_AFTER		SIM_TICKS_FROM_60HZ(30)		// consecutive substituted ticks before a silent client's car coasts (~0.5s)
 

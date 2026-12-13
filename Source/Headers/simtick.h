@@ -15,7 +15,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define	SIM_TICK_HZ					120		// race simulation rate on every peer
+#ifndef SIM_TICK_HZ
+#define	SIM_TICK_HZ					120		// race simulation rate on every peer (CMake: CMR_SIM_TICK_HZ; 60 for the A/B build)
+#endif
 #define	SIM_TICK_SECONDS			(1.0 / SIM_TICK_HZ)
 #define	SIM_MAX_TICKS_PER_FRAME		8		// a frame never runs more; the excess wall-clock time is dropped,
 											// so a machine that can't keep up slows the race instead of spiralling

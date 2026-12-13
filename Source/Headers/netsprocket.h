@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "simtick.h"					// SIM_TICK_HZ picks the protocol tag
+
 #if _WIN32
 #include <winsock2.h>
 typedef SOCKET sockfd_t;
@@ -23,7 +25,14 @@ typedef int sockfd_t;
 #define kNSpMaxPayloadLength 1024			// 512->1024 for twelve players: the host control msg is 628 B at MAX_PLAYERS 12
 #define kNSpMaxMessageLength (kNSpMaxPayloadLength + sizeof(NSpMessageHeader))
 
-#define kNSpCMRProtocol4CC 'CMR9'			// CMR9 (unreleased): fixed race tick (SIM_TICK_HZ), one host packet per tick; CMR8 added the readiness fields; reject older peers at handshake
+// CMR9 (unreleased): fixed race tick (SIM_TICK_HZ), one host packet per tick, explicit client
+// presses; CMR8 added the readiness fields. Peers with another tag are rejected on their first
+// message. The 60 Hz tick A/B build has its own tag, so it and 120 Hz builds refuse each other.
+#if SIM_TICK_HZ == 60
+#define kNSpCMRProtocol4CC 'CM96'
+#else
+#define kNSpCMRProtocol4CC 'CMR9'
+#endif
 
 typedef enum
 {

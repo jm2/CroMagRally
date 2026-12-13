@@ -280,43 +280,46 @@ static void TestClientPlayout(void)
 	CHECK(ClientPlayout_Plan(&playout, 0, CLIENT_PLAYOUT_MAX_BACKLOG + 10, SIM_MAX_TICKS_PER_FRAME) == 0);
 }
 
-// A 240 Hz client (two frames a tick) whose host packet comes late: the frame it arrives
-// on ends the hold at once, between the clock's ticks, and drawing goes on smoothly from
-// the tick it held on, with the clock rephased to the packet.
+// A client drawing two frames a tick (240 Hz at a 120 Hz tick) whose host packet comes
+// late: the frame it arrives on ends the hold at once, between the clock's ticks, and
+// drawing goes on smoothly from the tick it held on, with the clock rephased to the packet.
+// The tick is 1/128 s here, not tick: exact in binary, so half-tick frames add
+// up to whole ticks exactly whatever SIM_TICK_HZ a build uses (the logic doesn't depend on it).
 static void TestClientHoldResume(void)
 {
-	const double frame = SIM_TICK_SECONDS / 2;
+	const double tick = 1.0 / 128;
+	const double frame = tick / 2;
 	SimClock clock;
 	ClientPlayout playout;
 	double now = 50.0;
 	int buffered = 1, steps;
 	float alpha;
 
-	SimClock_Reset(&clock, now, SIM_TICK_SECONDS);
+	SimClock_Reset(&clock, now, tick);
 	ClientPlayout_Reset(&playout);
 
 			// Racing along: tick N is played.
 
-	steps = ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), buffered, SIM_MAX_TICKS_PER_FRAME);
+	steps = ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME), buffered, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(steps == 1);
 	buffered -= steps;
-	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	alpha = ClientPlayout_Applied(&playout, &clock, tick, steps);
 	CHECK(alpha == 0.0f && !playout.holding);
 
 	now += frame;												// between ticks: draws halfway to N
-	steps = ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), buffered, SIM_MAX_TICKS_PER_FRAME);
+	steps = ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME), buffered, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(steps == 0);
-	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	alpha = ClientPlayout_Applied(&playout, &clock, tick, steps);
 	CHECK(fabsf(alpha - 0.5f) < 1e-3f);
 
 			// Frame 0: tick N+1 is due, its packet isn't there: hold, drawing tick N as is.
 
 	now += frame;
-	int due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	int due = SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(due == 1);
 	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(steps == 0);
-	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	alpha = ClientPlayout_Applied(&playout, &clock, tick, steps);
 	CHECK(alpha == 1.0f && playout.holding);
 
 			// Frame 1: nothing due by the clock, but the packet has arrived: play it now
@@ -324,52 +327,52 @@ static void TestClientHoldResume(void)
 
 	now += frame;
 	buffered++;
-	due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	due = SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(due == 0);
 	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(steps == 1);
 	buffered -= steps;
-	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	alpha = ClientPlayout_Applied(&playout, &clock, tick, steps);
 	CHECK(alpha == 0.0f && !playout.holding);
 
 			// Frame 2: halfway to N+1, a whole frame on, not frozen at N.
 
 	now += frame;
 	buffered++;													// N+2 arrives on time
-	due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	due = SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(due == 0);
 	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(steps == 0);
-	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	alpha = ClientPlayout_Applied(&playout, &clock, tick, steps);
 	CHECK(fabsf(alpha - 0.5f) < 1e-3f);
 
 			// Frame 3: the rephased clock's next tick plays N+2.
 
 	now += frame;
-	due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	due = SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(due == 1);
 	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
 	CHECK(steps == 1);
 	buffered -= steps;
-	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	alpha = ClientPlayout_Applied(&playout, &clock, tick, steps);
 	CHECK(alpha < 1e-3f && buffered == 0);
 
 			// A hold with nothing buffered stays a hold (alpha 1) on the frames between ticks,
 			// and with no room to step (maxSteps 0) a buffered packet doesn't end it.
 
 	now += frame;
-	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
-	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) < 1.0f);
+	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(ClientPlayout_Applied(&playout, &clock, tick, 0) < 1.0f);
 	now += frame;
-	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
-	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) == 1.0f);
+	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(ClientPlayout_Applied(&playout, &clock, tick, 0) == 1.0f);
 	now += frame;
-	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
-	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) == 1.0f);
+	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, tick, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(ClientPlayout_Applied(&playout, &clock, tick, 0) == 1.0f);
 	CHECK(ClientPlayout_Plan(&playout, 0, 1, 0) == 0);
-	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) == 1.0f);
+	CHECK(ClientPlayout_Applied(&playout, &clock, tick, 0) == 1.0f);
 	CHECK(ClientPlayout_Plan(&playout, 0, 1, SIM_MAX_TICKS_PER_FRAME) == 1);
-	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 1) == 0.0f);
+	CHECK(ClientPlayout_Applied(&playout, &clock, tick, 1) == 0.0f);
 }
 
 
