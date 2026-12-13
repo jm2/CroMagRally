@@ -212,7 +212,10 @@ else()
 	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		# SDL3's dep_option(SDL_OPENGLES ... "NOT TVOS") forces SDL_OPENGLES=OFF on
 		# tvOS even when requested, leaving UIKit's EAGL OpenGL ES 2/3 backend unbuilt.
-		# Re-enable SDL_VIDEO_OPENGL_ES2 so UIKit_GL_CreateContext works on Apple TV.
+		# Re-enable SDL_VIDEO_OPENGL_ES2 via compile definition so UIKit_GL_CreateContext
+		# works on Apple TV. Note: generated SDL_build_config.h still reads
+		# "/* #undef SDL_VIDEO_OPENGL_ES2 */", which is a CMake #cmakedefine comment
+		# rather than a real #undef, so this PRIVATE compile definition takes effect.
 		foreach(_sdl_target SDL3-static SDL3-shared)
 			if(TARGET ${_sdl_target})
 				target_compile_definitions(${_sdl_target} PRIVATE SDL_VIDEO_OPENGL_ES2=1)
@@ -600,8 +603,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 		XCODE_ATTRIBUTE_DEPLOYMENT_POSTPROCESSING[variant=Release] "YES"
 		XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT[variant=Release] "YES"
 		XCODE_ATTRIBUTE_STRIP_STYLE[variant=Release] "all"
-		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf"
+		XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS[variant=Release] "YES"
+		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf-with-dsym"
 	)
+	target_compile_options(${GAME_TARGET} PRIVATE $<$<CONFIG:Release>:-g>)
 	if(CMR_USE_IOS_ANGLE AND CMAKE_GENERATOR STREQUAL "Xcode")
 		set_target_properties(${GAME_TARGET} PROPERTIES
 			XCODE_EMBED_FRAMEWORKS "${CMR_ANGLE_IOS_DIR}/libEGL.xcframework;${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework"
@@ -630,14 +635,10 @@ endif()
 
 # tvOS-specific bundle properties
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
-	set(_cmr_tvos_deployment_target "${CMAKE_OSX_DEPLOYMENT_TARGET}")
-	if(NOT _cmr_tvos_deployment_target)
-		set(_cmr_tvos_deployment_target "13.0")
-	endif()
 	set_target_properties(${GAME_TARGET} PROPERTIES
 		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/tvOSBuild/CroMagRally/Info.plist"
 		XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "3"	# Apple TV
-		XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "${_cmr_tvos_deployment_target}"
+		XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}"
 		XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "App Icon & Top Shelf Image"
 		XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchStoryboardName "LaunchScreen"
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${GAME_IDENTIFIER}
@@ -647,8 +648,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		XCODE_ATTRIBUTE_DEPLOYMENT_POSTPROCESSING[variant=Release] "YES"
 		XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT[variant=Release] "YES"
 		XCODE_ATTRIBUTE_STRIP_STYLE[variant=Release] "all"
-		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf"
+		XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS[variant=Release] "YES"
+		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf-with-dsym"
 	)
+	target_compile_options(${GAME_TARGET} PRIVATE $<$<CONFIG:Release>:-g>)
 	
 	# Add tvOS resources to bundle
 	target_sources(${GAME_TARGET} PRIVATE

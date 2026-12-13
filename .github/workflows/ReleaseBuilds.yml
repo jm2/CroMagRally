@@ -448,6 +448,13 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: CroMagRally-${{ env.GAME_VERSION }}-ios-dSYM
+          path: CroMagRally-${{ env.GAME_VERSION }}-ios-dSYM.zip
+          compression-level: 0
+          if-no-files-found: error
+
   build-tvos:
     needs: release_metadata
     name: tvOS (Apple TV)
@@ -484,6 +491,13 @@ jobs:
         with:
           name: CroMagRally-${{ env.GAME_VERSION }}-tvos-unsigned
           path: CroMagRally-${{ env.GAME_VERSION }}-tvos-unsigned.zip
+          compression-level: 0
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: CroMagRally-${{ env.GAME_VERSION }}-tvos-dSYM
+          path: CroMagRally-${{ env.GAME_VERSION }}-tvos-dSYM.zip
           compression-level: 0
           if-no-files-found: error
 

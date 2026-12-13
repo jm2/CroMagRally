@@ -93,9 +93,15 @@ if [ -e "$APP_BUNDLE/CroMagRally.icns" ]; then
     echo "Error: Desktop macOS CroMagRally.icns should not be bundled in tvOS app!" >&2
     exit 1
 fi
-echo "Verified tvOS linkage (OpenGLES + SDL3 UIKit GLES present; Metal.framework and desktop .icns absent)."
+DSYM_BUNDLE="$BUILD_DIR/$OUT_SUBDIR/CroMagRally.app.dSYM"
+if [ ! -s "$DSYM_BUNDLE/Contents/Resources/DWARF/CroMagRally" ]; then
+    echo "Error: Expected non-empty dSYM bundle at $DSYM_BUNDLE" >&2
+    exit 1
+fi
+echo "Verified tvOS linkage (OpenGLES + SDL3 UIKit GLES present; Metal.framework and desktop .icns absent; dSYM generated)."
 
-# Step 3 (optional): zip the UNSIGNED .app into a single versioned asset for distribution.
+# Step 3 (optional): zip the UNSIGNED .app into a single versioned asset for distribution,
+# and archive the sibling .dSYM separately for crash symbolication.
 # (A bare .app directory loses its wrapper when round-tripped through CI artifacts.)
 # Device target only. NOTE: an unsigned tvOS .app is not installable on real Apple TV
 # hardware without re-signing in Xcode.
@@ -106,10 +112,13 @@ if [ "${PACKAGE:-0}" == "1" ] && [ "$TARGET" == "device" ]; then
         exit 1
     fi
     ZIP_ABS="$PWD/CroMagRally-${GAME_VERSION}-tvos-unsigned.zip"
+    DSYM_ZIP_ABS="$PWD/CroMagRally-${GAME_VERSION}-tvos-dSYM.zip"
     echo "=== Packaging $(basename "$ZIP_ABS") (UNSIGNED) ==="
-    rm -f "$ZIP_ABS"
+    rm -f "$ZIP_ABS" "$DSYM_ZIP_ABS"
     ( cd "$BUILD_DIR/$OUT_SUBDIR" && zip -qry "$ZIP_ABS" CroMagRally.app )
+    ( cd "$BUILD_DIR/$OUT_SUBDIR" && zip -qry "$DSYM_ZIP_ABS" CroMagRally.app.dSYM )
     echo "Unsigned tvOS app: $ZIP_ABS"
+    echo "tvOS dSYM archive: $DSYM_ZIP_ABS"
 elif [ "$TARGET" == "simulator" ]; then
     echo "App bundle: $APP_BUNDLE"
     echo ""

@@ -156,10 +156,16 @@ if [ -e "$APP_BUNDLE/CroMagRally.icns" ]; then
     echo "Error: Desktop macOS CroMagRally.icns should not be bundled in iOS app!" >&2
     exit 1
 fi
-echo "Verified ANGLE Metal linkage (libEGL + libGLESv2 embedded, OpenGLES.framework absent)."
+DSYM_BUNDLE="$BUILD_DIR/$OUT_SUBDIR/CroMagRally.app.dSYM"
+if [ ! -s "$DSYM_BUNDLE/Contents/Resources/DWARF/CroMagRally" ]; then
+    echo "Error: Expected non-empty dSYM bundle at $DSYM_BUNDLE" >&2
+    exit 1
+fi
+echo "Verified ANGLE Metal linkage (libEGL + libGLESv2 embedded, OpenGLES.framework absent, dSYM generated)."
 
 # Step 3 (optional): wrap the .app in the conventional Payload/ layout as an UNSIGNED .ipa
-# for sideload/re-sign tools (AltStore / Sideloadly). Device target only.
+# for sideload/re-sign tools (AltStore / Sideloadly), and archive the sibling .dSYM for
+# crash symbolication. Device target only.
 if [ "${PACKAGE:-0}" == "1" ] && [ "$TARGET" == "device" ]; then
     GAME_VERSION=$(sed -n 's/^GAME_VERSION=//p' version.properties)
     if [ -z "$GAME_VERSION" ]; then
@@ -167,13 +173,16 @@ if [ "${PACKAGE:-0}" == "1" ] && [ "$TARGET" == "device" ]; then
         exit 1
     fi
     IPA="CroMagRally-${GAME_VERSION}-ios-unsigned.ipa"
+    DSYM_ZIP_ABS="$PWD/CroMagRally-${GAME_VERSION}-ios-dSYM.zip"
     echo "=== Packaging $IPA (UNSIGNED; re-sign with AltStore/Sideloadly to install) ==="
-    rm -rf Payload "$IPA"
+    rm -rf Payload "$IPA" "$DSYM_ZIP_ABS"
     mkdir -p Payload
     cp -R "$APP_BUNDLE" Payload/
     zip -qry "$IPA" Payload
     rm -rf Payload
+    ( cd "$BUILD_DIR/$OUT_SUBDIR" && zip -qry "$DSYM_ZIP_ABS" CroMagRally.app.dSYM )
     echo "Unsigned IPA: $IPA"
+    echo "iOS dSYM archive: $(basename "$DSYM_ZIP_ABS")"
 elif [ "$TARGET" == "simulator" ]; then
     echo "App bundle: $APP_BUNDLE"
     echo ""

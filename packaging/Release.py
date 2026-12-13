@@ -27,7 +27,9 @@ def expected_assets(version, mac_signed, production):
     prefix = f"CroMagRally-{version}"
     names = {f"{prefix}-{suffix}" for suffix in (
         "source.tar.gz", "windows-x64.zip", "windows-ARM64.zip",
-        "ios-unsigned.ipa", "tvos-unsigned.zip", "linux-x86_64.pkg.tar.zst",
+        "ios-unsigned.ipa", "ios-dSYM.zip",
+        "tvos-unsigned.zip", "tvos-dSYM.zip",
+        "linux-x86_64.pkg.tar.zst",
     )}
     names.add(f"{prefix}-mac{'' if mac_signed else '-unsigned'}.dmg")
     names.add(f"{prefix}-android{'' if production else '-unsigned'}.apk")

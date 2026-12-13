@@ -159,6 +159,17 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('"lib/arm64-v8a/libmain.so"', android_section)
         self.assertIn('"lib/x86_64/libmain.so"', android_section)
 
+    def test_apple_mobile_release_uploads_dsym_archives(self):
+        expected = release.expected_assets("3.1.1", False, True)
+        self.assertIn("CroMagRally-3.1.1-ios-dSYM.zip", expected)
+        self.assertIn("CroMagRally-3.1.1-tvos-dSYM.zip", expected)
+
+        workflow = (ROOT / ".github/workflows/ReleaseBuilds.yml").read_text()
+        ios_section = workflow.split("  build-ios:\n", 1)[1].split("  build-tvos:\n", 1)[0]
+        tvos_section = workflow.split("  build-tvos:\n", 1)[1].split("  build-linux-deb:\n", 1)[0]
+        self.assertIn("CroMagRally-${{ env.GAME_VERSION }}-ios-dSYM.zip", ios_section)
+        self.assertIn("CroMagRally-${{ env.GAME_VERSION }}-tvos-dSYM.zip", tvos_section)
+
     def test_signing_disclosure_changes_on_draft_retry(self):
         uploads = {}
         for signed in (False, True):
