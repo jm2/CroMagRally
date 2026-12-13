@@ -97,8 +97,31 @@ typedef struct {
   GLint uLightDiffuse;
   GLint uTexture;
   GLint uTextured;
-  GLint uAlphaMode;
+  GLint uAlphaMode; // -1 in the opaque variant, which has no alpha test
+
+  // Uniform values last uploaded to this program. Uniforms are per-program
+  // state, so each variant keeps its own cache.
+  Boolean uniformsValid;
+  int lighting;
+  int normalize;
+  int hasNormal;
+  int useVertexColor;
+  int textured;
+  int alphaMode;
+  float currentColor[4];
 } OGLShaderProgram;
+
+// Two programs share the vertex shader. Only the alpha-test variant's fragment
+// shader contains `discard`: tile-based mobile GPUs decide per shader whether a
+// fragment may be discarded, and a shader that can discard loses early depth
+// testing and hidden-surface removal for every draw that uses it. Opaque draws
+// therefore use a variant without it.
+enum {
+  kShaderVariant_Opaque = 0,
+  kShaderVariant_AlphaTest = 1,
+  kNumShaderVariants
+};
+#define kAllShaderVariants ((uint8_t)((1u << kNumShaderVariants) - 1u))
 
 typedef struct {
   Boolean valid;
@@ -108,13 +131,6 @@ typedef struct {
   Boolean blend;
   GLenum blendSrc;
   GLenum blendDst;
-  int lighting;
-  int normalize;
-  int hasNormal;
-  int useVertexColor;
-  int textured;
-  int alphaMode;
-  float currentColor[4];
 } OGLAppliedState;
 
 /*********************/
@@ -138,7 +154,7 @@ static OGLRenderState gStateStack[STATE_STACK_SIZE];
 int gStateStackIndex = 0;
 
 static OGLAppliedState gApplied;
-static OGLShaderProgram gShader;
+static OGLShaderProgram gShaders[kNumShaderVariants];
 
 static GLuint gStreamVAO = 0;
 static GLuint gStreamVBO = 0;
@@ -163,10 +179,12 @@ static int gNumFillLights = 0;
 static float gLightDirEye[MAX_FILL_LIGHTS][3];
 static float gLightDiffuse[MAX_FILL_LIGHTS][3];
 
-static Boolean gDirtyMatrices = true;
-static Boolean gDirtyNormalMatrix = true;
-static Boolean gDirtyLights = true;
-static Boolean gProgramBound = false;
+// One bit per shader variant: set when the value changes, cleared when that
+// variant's program receives it.
+static uint8_t gDirtyMatrices = kAllShaderVariants;
+static uint8_t gDirtyNormalMatrix = kAllShaderVariants;
+static uint8_t gDirtyLights = kAllShaderVariants;
+static int gBoundShaderVariant = -1;
 
 int gPolysThisFrame;
 int gVRAMUsedThisFrame = 0;
@@ -238,19 +256,23 @@ static const char *const kVertexShaderSource =
     "  }\n"
     "}\n";
 
-static const char *const kFragmentShaderSource =
-    CMR_SHADER_HEADER
+// Compiled twice, with CMR_ALPHA_TEST defined to 0 and to 1 (see the shader
+// variant enum above).
+static const char *const kFragmentShaderBody =
     "in vec4 vColor;\n"
     "in vec2 vTexCoord;\n"
     "uniform sampler2D uTexture;\n"
     "uniform int uTextured;\n"
+    "#if CMR_ALPHA_TEST\n"
     "uniform int uAlphaMode;\n"
+    "#endif\n"
     "out vec4 oFragColor;\n"
     "void main() {\n"
     "  vec4 color = vColor;\n"
     "  if (uTextured != 0) {\n"
     "    color *= texture(uTexture, vTexCoord);\n"
     "  }\n"
+    "#if CMR_ALPHA_TEST\n"
     "  if (uAlphaMode == 1) {\n"
     "    if (color.a <= 0.0) {\n"
     "      discard;\n"
@@ -260,16 +282,17 @@ static const char *const kFragmentShaderSource =
     "      discard;\n"
     "    }\n"
     "  }\n"
+    "#endif\n"
     "  oFragColor = color;\n"
     "}\n";
 
-static GLuint CompileShader(GLenum type, const char *source,
-                            const char *label) {
+static GLuint CompileShader(GLenum type, const char *const *sources,
+                            GLsizei numSources, const char *label) {
   GLuint shader = glCreateShader(type);
   if (!shader)
     DoFatalAlert("OGL: glCreateShader failed for %s", label);
 
-  glShaderSource(shader, 1, &source, NULL);
+  glShaderSource(shader, numSources, (const GLchar *const *)sources, NULL);
   glCompileShader(shader);
 
   GLint compiled = GL_FALSE;
@@ -305,20 +328,7 @@ static void BindEBO(GLuint buf) {
   }
 }
 
-static void OGL_InitRendererResources(void) {
-  SDL_memset(&gShader, 0, sizeof(gShader));
-  SDL_memset(&gApplied, 0, sizeof(gApplied));
-  SDL_memset(gTexWrapCache, 0, sizeof(gTexWrapCache));
-  gBoundTexture = 0;
-  gProgramBound = false;
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
-  gDirtyLights = true;
-
-  GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertexShaderSource, "vertex");
-  GLuint fs =
-      CompileShader(GL_FRAGMENT_SHADER, kFragmentShaderSource, "fragment");
-
+static GLuint LinkShaderProgram(GLuint vs, GLuint fs, const char *label) {
   GLuint prog = glCreateProgram();
   if (!prog)
     DoFatalAlert("OGL: glCreateProgram failed");
@@ -338,37 +348,79 @@ static void OGL_InitRendererResources(void) {
     if (len >= (GLsizei)sizeof(infoLog))
       len = (GLsizei)sizeof(infoLog) - 1;
     infoLog[len] = '\0';
-    SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Shader link error: %s", infoLog);
+    SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Shader link error (%s): %s", label,
+                 infoLog);
     glDeleteShader(vs);
     glDeleteShader(fs);
     glDeleteProgram(prog);
-    DoFatalAlert("OpenGL shader link failed: %s", infoLog);
+    DoFatalAlert("OpenGL shader link failed (%s): %s", label, infoLog);
   }
 
+  return prog;
+}
+
+static void InitShaderProgram(OGLShaderProgram *sp, GLuint prog) {
+  SDL_memset(sp, 0, sizeof(*sp));
+  sp->program = prog;
+  sp->uModelView = glGetUniformLocation(prog, "uModelView");
+  sp->uProjection = glGetUniformLocation(prog, "uProjection");
+  sp->uNormalMatrix = glGetUniformLocation(prog, "uNormalMatrix");
+  sp->uLighting = glGetUniformLocation(prog, "uLighting");
+  sp->uNormalize = glGetUniformLocation(prog, "uNormalize");
+  sp->uHasNormal = glGetUniformLocation(prog, "uHasNormal");
+  sp->uUseVertexColor = glGetUniformLocation(prog, "uUseVertexColor");
+  sp->uCurrentColor = glGetUniformLocation(prog, "uCurrentColor");
+  sp->uSceneAmbient = glGetUniformLocation(prog, "uSceneAmbient");
+  sp->uNumLights = glGetUniformLocation(prog, "uNumLights");
+  sp->uLightDirEye = glGetUniformLocation(prog, "uLightDirEye");
+  sp->uLightDiffuse = glGetUniformLocation(prog, "uLightDiffuse");
+  sp->uTexture = glGetUniformLocation(prog, "uTexture");
+  sp->uTextured = glGetUniformLocation(prog, "uTextured");
+  sp->uAlphaMode = glGetUniformLocation(prog, "uAlphaMode");
+
+  glUseProgram(prog);
+  if (sp->uTexture >= 0)
+    glUniform1i(sp->uTexture, 0);
+}
+
+static void OGL_InitRendererResources(void) {
+  SDL_memset(gShaders, 0, sizeof(gShaders));
+  SDL_memset(&gApplied, 0, sizeof(gApplied));
+  SDL_memset(gTexWrapCache, 0, sizeof(gTexWrapCache));
+  gBoundTexture = 0;
+  gBoundShaderVariant = -1;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
+  gDirtyLights = kAllShaderVariants;
+
+  const char *const vsSources[1] = {kVertexShaderSource};
+  GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSources, 1, "vertex");
+
+  static const char *const kVariantDefines[kNumShaderVariants] = {
+      [kShaderVariant_Opaque] = "#define CMR_ALPHA_TEST 0\n",
+      [kShaderVariant_AlphaTest] = "#define CMR_ALPHA_TEST 1\n",
+  };
+  static const char *const kVariantLabels[kNumShaderVariants] = {
+      [kShaderVariant_Opaque] = "fragment (opaque)",
+      [kShaderVariant_AlphaTest] = "fragment (alpha test)",
+  };
+
+  for (int v = 0; v < kNumShaderVariants; v++) {
+    const char *const fsSources[3] = {CMR_SHADER_HEADER, kVariantDefines[v],
+                                      kFragmentShaderBody};
+    GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fsSources, 3,
+                              kVariantLabels[v]);
+    GLuint prog = LinkShaderProgram(vs, fs, kVariantLabels[v]);
+    glDeleteShader(fs);
+    InitShaderProgram(&gShaders[v], prog);
+  }
   glDeleteShader(vs);
-  glDeleteShader(fs);
 
-  gShader.program = prog;
-  gShader.uModelView = glGetUniformLocation(prog, "uModelView");
-  gShader.uProjection = glGetUniformLocation(prog, "uProjection");
-  gShader.uNormalMatrix = glGetUniformLocation(prog, "uNormalMatrix");
-  gShader.uLighting = glGetUniformLocation(prog, "uLighting");
-  gShader.uNormalize = glGetUniformLocation(prog, "uNormalize");
-  gShader.uHasNormal = glGetUniformLocation(prog, "uHasNormal");
-  gShader.uUseVertexColor = glGetUniformLocation(prog, "uUseVertexColor");
-  gShader.uCurrentColor = glGetUniformLocation(prog, "uCurrentColor");
-  gShader.uSceneAmbient = glGetUniformLocation(prog, "uSceneAmbient");
-  gShader.uNumLights = glGetUniformLocation(prog, "uNumLights");
-  gShader.uLightDirEye = glGetUniformLocation(prog, "uLightDirEye");
-  gShader.uLightDiffuse = glGetUniformLocation(prog, "uLightDiffuse");
-  gShader.uTexture = glGetUniformLocation(prog, "uTexture");
-  gShader.uTextured = glGetUniformLocation(prog, "uTextured");
-  gShader.uAlphaMode = glGetUniformLocation(prog, "uAlphaMode");
+  GAME_ASSERT(gShaders[kShaderVariant_Opaque].uAlphaMode < 0);
+  GAME_ASSERT(gShaders[kShaderVariant_AlphaTest].uAlphaMode >= 0);
 
-  glUseProgram(gShader.program);
-  gProgramBound = true;
-  if (gShader.uTexture >= 0)
-    glUniform1i(gShader.uTexture, 0);
+  glUseProgram(gShaders[kShaderVariant_Opaque].program);
+  gBoundShaderVariant = kShaderVariant_Opaque;
 
   glGenVertexArrays(1, &gStreamVAO);
   glGenBuffers(1, &gStreamVBO);
@@ -425,10 +477,13 @@ static void OGL_DisposeRendererResources(void) {
     glDeleteVertexArrays(1, &gStreamVAO);
     gStreamVAO = 0;
   }
-  if (gShader.program) {
-    glUseProgram(0);
-    glDeleteProgram(gShader.program);
-    gShader.program = 0;
+  glUseProgram(0);
+  for (int v = 0; v < kNumShaderVariants; v++) {
+    if (gShaders[v].program) {
+      glDeleteProgram(gShaders[v].program);
+      gShaders[v].program = 0;
+    }
+    gShaders[v].uniformsValid = false;
   }
   gBoundVBO = 0;
   gBoundEBO = 0;
@@ -436,7 +491,7 @@ static void OGL_DisposeRendererResources(void) {
   gStreamEBOCapacity = 0;
   gStreamVBOOffset = 0;
   gStreamEBOOffset = 0;
-  gProgramBound = false;
+  gBoundShaderVariant = -1;
   gBoundTexture = 0;
   SDL_memset(&gApplied, 0, sizeof(gApplied));
   SDL_memset(gTexWrapCache, 0, sizeof(gTexWrapCache));
@@ -476,9 +531,15 @@ static size_t StreamUpload(GLenum target, GLuint buffer, size_t *offset,
 }
 
 static void OGL_FlushDrawState(Boolean hasNormal, Boolean useVertexColor) {
-  if (!gProgramBound) {
-    glUseProgram(gShader.program);
-    gProgramBound = true;
+  const int alphaMode = gState.alphaTest ? (int)gState.alphaMode : 0;
+  const int variant =
+      (alphaMode != 0) ? kShaderVariant_AlphaTest : kShaderVariant_Opaque;
+  OGLShaderProgram *sp = &gShaders[variant];
+  const uint8_t variantBit = (uint8_t)(1u << variant);
+
+  if (gBoundShaderVariant != variant) {
+    glUseProgram(sp->program);
+    gBoundShaderVariant = variant;
   }
 
   if (!gApplied.valid || gApplied.cullFace != gState.cullFace) {
@@ -517,29 +578,28 @@ static void OGL_FlushDrawState(Boolean hasNormal, Boolean useVertexColor) {
     gApplied.blendDst = gState.blendDst;
   }
 
-  if (gDirtyMatrices) {
-    glUniformMatrix4fv(gShader.uModelView, 1, GL_FALSE, gState.modelView.value);
-    glUniformMatrix4fv(gShader.uProjection, 1, GL_FALSE,
-                       gState.projection.value);
-    gDirtyMatrices = false;
-    gDirtyNormalMatrix = true;
+  if (gDirtyMatrices & variantBit) {
+    glUniformMatrix4fv(sp->uModelView, 1, GL_FALSE, gState.modelView.value);
+    glUniformMatrix4fv(sp->uProjection, 1, GL_FALSE, gState.projection.value);
+    gDirtyMatrices &= (uint8_t)~variantBit;
+    gDirtyNormalMatrix |= variantBit;
   }
 
-  if (gState.lighting && gDirtyNormalMatrix) {
+  if (gState.lighting && (gDirtyNormalMatrix & variantBit)) {
     float normalMat[9];
     OGL_ComputeNormalMatrix(&gState.modelView, normalMat);
-    glUniformMatrix3fv(gShader.uNormalMatrix, 1, GL_FALSE, normalMat);
-    gDirtyNormalMatrix = false;
+    glUniformMatrix3fv(sp->uNormalMatrix, 1, GL_FALSE, normalMat);
+    gDirtyNormalMatrix &= (uint8_t)~variantBit;
   }
 
-  if (gDirtyLights) {
-    glUniform3fv(gShader.uSceneAmbient, 1, gSceneAmbient);
-    glUniform1i(gShader.uNumLights, gNumFillLights);
+  if (gDirtyLights & variantBit) {
+    glUniform3fv(sp->uSceneAmbient, 1, gSceneAmbient);
+    glUniform1i(sp->uNumLights, gNumFillLights);
     if (gNumFillLights > 0) {
-      glUniform3fv(gShader.uLightDirEye, gNumFillLights, &gLightDirEye[0][0]);
-      glUniform3fv(gShader.uLightDiffuse, gNumFillLights, &gLightDiffuse[0][0]);
+      glUniform3fv(sp->uLightDirEye, gNumFillLights, &gLightDirEye[0][0]);
+      glUniform3fv(sp->uLightDiffuse, gNumFillLights, &gLightDiffuse[0][0]);
     }
-    gDirtyLights = false;
+    gDirtyLights &= (uint8_t)~variantBit;
   }
 
   int lighting = gState.lighting ? 1 : 0;
@@ -547,45 +607,46 @@ static void OGL_FlushDrawState(Boolean hasNormal, Boolean useVertexColor) {
   int hasNormalInt = hasNormal ? 1 : 0;
   int useVertColorInt = useVertexColor ? 1 : 0;
   int textured = gState.texturing ? 1 : 0;
-  int alphaMode = gState.alphaTest ? (int)gState.alphaMode : 0;
 
-  if (!gApplied.valid || gApplied.lighting != lighting) {
-    glUniform1i(gShader.uLighting, lighting);
-    gApplied.lighting = lighting;
+  if (!sp->uniformsValid || sp->lighting != lighting) {
+    glUniform1i(sp->uLighting, lighting);
+    sp->lighting = lighting;
   }
-  if (!gApplied.valid || gApplied.normalize != normalize) {
-    glUniform1i(gShader.uNormalize, normalize);
-    gApplied.normalize = normalize;
+  if (!sp->uniformsValid || sp->normalize != normalize) {
+    glUniform1i(sp->uNormalize, normalize);
+    sp->normalize = normalize;
   }
-  if (!gApplied.valid || gApplied.hasNormal != hasNormalInt) {
-    glUniform1i(gShader.uHasNormal, hasNormalInt);
-    gApplied.hasNormal = hasNormalInt;
+  if (!sp->uniformsValid || sp->hasNormal != hasNormalInt) {
+    glUniform1i(sp->uHasNormal, hasNormalInt);
+    sp->hasNormal = hasNormalInt;
   }
-  if (!gApplied.valid || gApplied.useVertexColor != useVertColorInt) {
-    glUniform1i(gShader.uUseVertexColor, useVertColorInt);
-    gApplied.useVertexColor = useVertColorInt;
+  if (!sp->uniformsValid || sp->useVertexColor != useVertColorInt) {
+    glUniform1i(sp->uUseVertexColor, useVertColorInt);
+    sp->useVertexColor = useVertColorInt;
   }
-  if (!gApplied.valid || gApplied.textured != textured) {
-    glUniform1i(gShader.uTextured, textured);
-    gApplied.textured = textured;
+  if (!sp->uniformsValid || sp->textured != textured) {
+    glUniform1i(sp->uTextured, textured);
+    sp->textured = textured;
   }
-  if (!gApplied.valid || gApplied.alphaMode != alphaMode) {
-    glUniform1i(gShader.uAlphaMode, alphaMode);
-    gApplied.alphaMode = alphaMode;
+  if (sp->uAlphaMode >= 0 &&
+      (!sp->uniformsValid || sp->alphaMode != alphaMode)) {
+    glUniform1i(sp->uAlphaMode, alphaMode);
+    sp->alphaMode = alphaMode;
   }
 
   if (!useVertexColor &&
-      (!gApplied.valid || gApplied.currentColor[0] != gState.color[0] ||
-       gApplied.currentColor[1] != gState.color[1] ||
-       gApplied.currentColor[2] != gState.color[2] ||
-       gApplied.currentColor[3] != gState.color[3])) {
-    glUniform4fv(gShader.uCurrentColor, 1, gState.color);
-    gApplied.currentColor[0] = gState.color[0];
-    gApplied.currentColor[1] = gState.color[1];
-    gApplied.currentColor[2] = gState.color[2];
-    gApplied.currentColor[3] = gState.color[3];
+      (!sp->uniformsValid || sp->currentColor[0] != gState.color[0] ||
+       sp->currentColor[1] != gState.color[1] ||
+       sp->currentColor[2] != gState.color[2] ||
+       sp->currentColor[3] != gState.color[3])) {
+    glUniform4fv(sp->uCurrentColor, 1, gState.color);
+    sp->currentColor[0] = gState.color[0];
+    sp->currentColor[1] = gState.color[1];
+    sp->currentColor[2] = gState.color[2];
+    sp->currentColor[3] = gState.color[3];
   }
 
+  sp->uniformsValid = true;
   gApplied.valid = true;
 }
 
@@ -932,9 +993,11 @@ static void OGL_InitDrawContext(void) {
   gMyState_Lighting = false;
   gMyState_ProjectionType = kProjectionType3D;
 
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
   gApplied.valid = false;
+  for (int v = 0; v < kNumShaderVariants; v++)
+    gShaders[v].uniformsValid = false;
 
   glEnable(GL_DEPTH_TEST); // use z-buffer
   glDepthMask(GL_TRUE);
@@ -999,7 +1062,7 @@ static void OGL_CreateLights(OGLLightDefType *lightDefPtr) {
     gLightDiffuse[i][2] = 0.0f;
   }
 
-  gDirtyLights = true;
+  gDirtyLights = kAllShaderVariants;
 }
 
 static void MaybeDumpSmokeFrame(void) {
@@ -1668,7 +1731,7 @@ void OGL_Camera_SetPlacementAndUpdateMatrices(int camNum) {
     };
     OGL_TransformDirectionEye(&gState.modelView, &towardLight, gLightDirEye[i]);
   }
-  gDirtyLights = true;
+  gDirtyLights = kAllShaderVariants;
 
   /* GET VARIOUS CAMERA MATRICES */
 
@@ -1714,8 +1777,8 @@ void OGL_PopState(void) {
   gState = gStateStack[i];
   gMyState_Lighting = gState.lighting;
   gMyState_ProjectionType = gState.projectionType;
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
 
 /******************* STATE SETTERS ****************************/
@@ -1769,44 +1832,44 @@ void OGL_SetAlphaTestMode(OGLAlphaTestMode mode) { gState.alphaMode = mode; }
 
 void OGL_Matrix_LoadIdentity(void) {
   OGLMatrix4x4_SetIdentity(&gState.modelView);
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
 
 void OGL_Matrix_Load(const OGLMatrix4x4 *m) {
   gState.modelView = *m;
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
 
 void OGL_Matrix_Mult(const OGLMatrix4x4 *m) {
   OGL_Matrix_PostMultiply(&gState.modelView, m);
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
 
 void OGL_Matrix_Translate(float x, float y, float z) {
   OGLMatrix4x4 t;
   OGLMatrix4x4_SetTranslate(&t, x, y, z);
   OGL_Matrix_PostMultiply(&gState.modelView, &t);
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
 
 void OGL_Matrix_Scale(float x, float y, float z) {
   OGLMatrix4x4 s;
   OGLMatrix4x4_SetScale(&s, x, y, z);
   OGL_Matrix_PostMultiply(&gState.modelView, &s);
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
 
 void OGL_Matrix_RotateZ(float degrees) {
   OGLMatrix4x4 r;
   OGLMatrix4x4_SetRotate_Z(&r, degrees * (PI / 180.0f));
   OGL_Matrix_PostMultiply(&gState.modelView, &r);
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
 
 /******************* DRAW SUBMISSIONS ****************************/
@@ -2049,7 +2112,7 @@ void OGL_DisposeStaticVertexArray(MOVertexArrayData *data) {
   if (!data)
     return;
   if ((data->gpuVBO || data->gpuEBO) && data->gpuContextGen == gGLContextGen &&
-      gShader.program != 0) {
+      gShaders[kShaderVariant_Opaque].program != 0) {
     if (data->gpuVBO) {
       if (gBoundVBO == data->gpuVBO)
         BindVBO(0);
@@ -2352,6 +2415,6 @@ void OGL_SetProjection(int projectionType) {
 
   gState.projectionType = projectionType;
   gMyState_ProjectionType = projectionType;
-  gDirtyMatrices = true;
-  gDirtyNormalMatrix = true;
+  gDirtyMatrices = kAllShaderVariants;
+  gDirtyNormalMatrix = kAllShaderVariants;
 }
