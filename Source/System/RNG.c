@@ -38,10 +38,16 @@ void InitSimRNG(uint64_t seed)
     pcg32_srandom_r(&gSimRNG, seed, 0x54u); 
 }
 
+void InitLocalRNGWithSeed(uint64_t seed)
+{
+    // Local visual RNG uses a fixed sequence ID distinct from Sim RNG (0x54u)
+    pcg32_srandom_r(&gLocalRNG, seed, 0x99u);
+}
+
 void InitLocalRNG(void)
 {
     // Local RNG seeded with time, sequence distinct from Sim
-    pcg32_srandom_r(&gLocalRNG, (uint64_t)time(NULL), 0x99u);
+    InitLocalRNGWithSeed((uint64_t)time(NULL));
 }
 
 uint32_t SimRandom(void)

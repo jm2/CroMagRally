@@ -103,7 +103,7 @@ typedef struct
 	GLuint vertexIndices[3];
 }MOTriangleIndecies;
 
-typedef struct
+typedef struct MOVertexArrayData
 {
 	int					numMaterials;						// # material layers used in geometry (if negative, then use current texture)
 	MOMaterialObject 	*materials[MAX_MATERIAL_LAYERS];	// a reference to a material meta object
@@ -119,6 +119,16 @@ typedef struct
 
 	int					pointCapacity;						// size of point buffer. If 0, assume it's no larger than numPoints.
 	int					triangleCapacity;					// size of triangle buffer. If 0, assume it's no larger than numTriangles.
+
+	Boolean				gpuStatic;							// true for immutable BG3D meshes and pooled terrain supertiles
+	Boolean				gpuDirty;							// re-upload static buffers on next draw (e.g. recycled supertile)
+	GLuint				gpuVBO;								// static vertex buffer (packed attribute arrays)
+	GLuint				gpuEBO;								// static index buffer
+	uint32_t			gpuContextGen;						// OGL renderer generation owning gpuVBO/gpuEBO
+	size_t				gpuNormOff;
+	size_t				gpuUVOff;
+	size_t				gpuColFloatOff;
+	size_t				gpuColByteOff;
 }MOVertexArrayData;
 
 typedef struct
@@ -164,7 +174,7 @@ MetaObjectPtr MO_CreateNewObjectOfType(uint32_t type, uintptr_t subType, void *d
 MetaObjectPtr MO_GetNewReference(MetaObjectPtr mo);
 void MO_AppendToGroup(MOGroupObject *group, MetaObjectPtr newObject);
 void MO_AttachToGroupStart(MOGroupObject *group, MetaObjectPtr newObject);
-void MO_DrawGeometry_VertexArray(const MOVertexArrayData *data);
+void MO_DrawGeometry_VertexArray(MOVertexArrayData *data);
 void MO_DrawGroup(const MOGroupObject *object);
 void MO_DrawObject(const MetaObjectPtr object);
 void MO_DrawMaterial(MOMaterialObject *matObj);

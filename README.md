@@ -35,6 +35,12 @@ From the multiplayer menu, one player chooses **Host Net Game** and the others c
 
 There is no public matchmaking or relay service. Internet play may work through a VPN configured to carry local broadcasts, but it is not the supported configuration. The protocol is intended for trusted local networks, so do not expose the game port directly to the public internet. All peers must run compatible builds of the game.
 
+### System requirements
+
+- **Windows / Linux:** OpenGL 3.3 Core Profile capable GPU and driver
+- **macOS:** OpenGL 4.1 Core Profile (macOS 12+)
+- **Android / iOS / tvOS:** OpenGL ES 3.0
+
 ### More documentation
 
 - [BUILD](BUILD.md) – How to build the game from source

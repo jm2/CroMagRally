@@ -147,13 +147,16 @@ static OGLShaderProgram gShader;
 static GLuint gStreamVAO = 0;
 static GLuint gStreamVBO = 0;
 static GLuint gStreamEBO = 0;
+static GLuint gQuadEBO = 0;
+static GLuint gBoundVBO = 0;
+static GLuint gBoundEBO = 0;
+static uint32_t gGLContextGen = 0;
 static size_t gStreamVBOCapacity = 0;
 static size_t gStreamEBOCapacity = 0;
 static size_t gStreamVBOOffset = 0;
 static size_t gStreamEBOOffset = 0;
 static Boolean gAttribEnabled[4] = {false, false, false, false};
 
-static GLuint *gQuadIndices = NULL;
 static int gQuadIndexCapacity = 0;
 
 static GLuint gBoundTexture = 0;
@@ -292,6 +295,20 @@ static GLuint CompileShader(GLenum type, const char *source,
   return shader;
 }
 
+static void BindVBO(GLuint buf) {
+  if (gBoundVBO != buf) {
+    glBindBuffer(GL_ARRAY_BUFFER, buf);
+    gBoundVBO = buf;
+  }
+}
+
+static void BindEBO(GLuint buf) {
+  if (gBoundEBO != buf) {
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buf);
+    gBoundEBO = buf;
+  }
+}
+
 static void OGL_InitRendererResources(void) {
   SDL_memset(&gShader, 0, sizeof(gShader));
   SDL_memset(&gApplied, 0, sizeof(gApplied));
@@ -362,16 +379,24 @@ static void OGL_InitRendererResources(void) {
   glGenBuffers(1, &gStreamEBO);
   glBindVertexArray(gStreamVAO);
 
+  gGLContextGen++;
+  if (gGLContextGen == 0)
+    gGLContextGen = 1;
+
   gStreamVBOCapacity = INITIAL_STREAM_VBO_BYTES;
   gStreamEBOCapacity = INITIAL_STREAM_EBO_BYTES;
   gStreamVBOOffset = 0;
   gStreamEBOOffset = 0;
+  gBoundVBO = 0;
+  gBoundEBO = 0;
+  gQuadEBO = 0;
+  gQuadIndexCapacity = 0;
 
-  glBindBuffer(GL_ARRAY_BUFFER, gStreamVBO);
+  BindVBO(gStreamVBO);
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gStreamVBOCapacity, NULL,
                GL_STREAM_DRAW);
 
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gStreamEBO);
+  BindEBO(gStreamEBO);
   glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)gStreamEBOCapacity, NULL,
                GL_STREAM_DRAW);
 
@@ -386,6 +411,12 @@ static void OGL_InitRendererResources(void) {
 }
 
 static void OGL_DisposeRendererResources(void) {
+  gGLContextGen++;
+  if (gQuadEBO) {
+    glDeleteBuffers(1, &gQuadEBO);
+    gQuadEBO = 0;
+  }
+  gQuadIndexCapacity = 0;
   if (gStreamEBO) {
     glDeleteBuffers(1, &gStreamEBO);
     gStreamEBO = 0;
@@ -403,11 +434,8 @@ static void OGL_DisposeRendererResources(void) {
     glDeleteProgram(gShader.program);
     gShader.program = 0;
   }
-  if (gQuadIndices) {
-    SDL_free(gQuadIndices);
-    gQuadIndices = NULL;
-    gQuadIndexCapacity = 0;
-  }
+  gBoundVBO = 0;
+  gBoundEBO = 0;
   gStreamVBOCapacity = 0;
   gStreamEBOCapacity = 0;
   gStreamVBOOffset = 0;
@@ -430,6 +458,11 @@ static void SetAttribEnabled(int loc, Boolean enabled) {
 
 static size_t StreamUpload(GLenum target, GLuint buffer, size_t *offset,
                            size_t *capacity, const void *data, size_t bytes) {
+  if (target == GL_ARRAY_BUFFER)
+    BindVBO(buffer);
+  else if (target == GL_ELEMENT_ARRAY_BUFFER)
+    BindEBO(buffer);
+
   size_t aligned = (*offset + 15u) & ~((size_t)15u);
   if (aligned + bytes > *capacity) {
     if (bytes > *capacity) {
@@ -438,7 +471,6 @@ static size_t StreamUpload(GLenum target, GLuint buffer, size_t *offset,
         newCap *= 2u;
       *capacity = newCap;
     }
-    glBindBuffer(target, buffer);
     glBufferData(target, (GLsizeiptr)*capacity, NULL, GL_STREAM_DRAW);
     aligned = 0;
   }
@@ -820,6 +852,52 @@ void OGL_DisposeGameView(void) {
 
 /**************** OGL: CREATE DRAW CONTEXT *********************/
 
+#if !defined(CMR_IOS_ANGLE)
+static void ReportMissingGLContext(const char *origErr) {
+#if !CMR_GLES3 && !defined(__APPLE__)
+  char probeInfo[256] = {0};
+  // Probe a default/lower-version context on a hidden window so older Windows
+  // or Linux GPUs (e.g. GL 3.1 Intel HD 2000/3000) report their detected GPU
+  // and OpenGL version alongside the OpenGL 3.3 requirement.
+  SDL_GL_ResetAttributes();
+  SDL_Window *probeWin = SDL_CreateWindow(
+      "GL Probe", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+  if (probeWin) {
+    SDL_GLContext probeCtx = SDL_GL_CreateContext(probeWin);
+    if (probeCtx) {
+      if (SDL_GL_MakeCurrent(probeWin, probeCtx)) {
+        const char *ver = (const char *)glGetString(GL_VERSION);
+        const char *ren = (const char *)glGetString(GL_RENDERER);
+        if (ver || ren) {
+          SDL_snprintf(probeInfo, sizeof(probeInfo),
+                       "\n\nDetected GPU: %s\nDetected OpenGL: %s",
+                       ren ? ren : "unknown", ver ? ver : "unknown");
+        }
+        SDL_GL_MakeCurrent(probeWin, NULL);
+      }
+      SDL_GL_DestroyContext(probeCtx);
+    }
+    SDL_DestroyWindow(probeWin);
+  }
+#endif
+  char msg[640];
+#if CMR_GLES3
+  SDL_snprintf(msg, sizeof(msg),
+               "Cro-Mag Rally requires OpenGL ES 3.0.\n\nDetails: %s",
+               origErr && origErr[0] ? origErr : "unknown error");
+#elif defined(__APPLE__)
+  SDL_snprintf(msg, sizeof(msg),
+               "Cro-Mag Rally requires OpenGL 4.1 on macOS.\n\nDetails: %s",
+               origErr && origErr[0] ? origErr : "unknown error");
+#else
+  SDL_snprintf(msg, sizeof(msg),
+               "Cro-Mag Rally requires OpenGL 3.3.%s\n\nDetails: %s",
+               probeInfo, origErr && origErr[0] ? origErr : "unknown error");
+#endif
+  DoFatalAlert("%s", msg);
+}
+#endif
+
 static void OGL_CreateDrawContext(void) {
   GAME_ASSERT_MESSAGE(gSDLWindow, "Window must be created before the DC!");
 
@@ -830,8 +908,11 @@ static void OGL_CreateDrawContext(void) {
 #else
   gAGLContext = SDL_GL_CreateContext(gSDLWindow);
 
-  if (!gAGLContext)
-    DoFatalAlert(SDL_GetError());
+  if (!gAGLContext) {
+    char origErr[256];
+    SDL_strlcpy(origErr, SDL_GetError(), sizeof(origErr));
+    ReportMissingGLContext(origErr);
+  }
 
   bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
   GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
@@ -916,7 +997,9 @@ static void OGL_InitDrawContext(void) {
 /**************** OGL: SET STYLES ****************/
 
 static void OGL_SetStyles(OGLSetupInputType *setupDefPtr) {
-  (void)setupDefPtr;
+  GAME_ASSERT_MESSAGE(
+      !setupDefPtr->styles.useFog,
+      "Fog is not implemented in the OpenGL ES 3.0 / Core GL renderer.");
 
   OGL_SetCullFace(true);
   glCullFace(GL_BACK);
@@ -1099,10 +1182,12 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
   /* PREPARE STREAMING BUFFERS FOR NEW FRAME */
 
   glBindVertexArray(gStreamVAO);
-  glBindBuffer(GL_ARRAY_BUFFER, gStreamVBO);
+  gBoundVBO = 0;
+  gBoundEBO = 0;
+  BindVBO(gStreamVBO);
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gStreamVBOCapacity, NULL,
                GL_STREAM_DRAW);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gStreamEBO);
+  BindEBO(gStreamEBO);
   glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)gStreamEBOCapacity, NULL,
                GL_STREAM_DRAW);
   gStreamVBOOffset = 0;
@@ -1813,7 +1898,7 @@ void OGL_DrawVertexArray(const OGLPoint3D *points, const OGLVector3D *normals,
         newCap *= 2u;
       gStreamVBOCapacity = newCap;
     }
-    glBindBuffer(GL_ARRAY_BUFFER, gStreamVBO);
+    BindVBO(gStreamVBO);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gStreamVBOCapacity, NULL,
                  GL_STREAM_DRAW);
     gStreamVBOOffset = 0;
@@ -1884,20 +1969,173 @@ void OGL_DrawVertexArray(const OGLPoint3D *points, const OGLVector3D *normals,
                  (const void *)(uintptr_t)idxOff);
 }
 
-static void EnsureQuadIndices(int numQuads) {
-  if (numQuads <= gQuadIndexCapacity)
+static void OGL_UploadStaticVertexArray(MOVertexArrayData *data) {
+  size_t posBytes = (size_t)data->numPoints * sizeof(OGLPoint3D);
+  size_t normBytes =
+      data->normals ? (size_t)data->numPoints * sizeof(OGLVector3D) : 0;
+  size_t uvBytes =
+      data->uvs ? (size_t)data->numPoints * sizeof(OGLTextureCoord) : 0;
+  size_t colFloatBytes =
+      data->colorsFloat ? (size_t)data->numPoints * sizeof(OGLColorRGBA) : 0;
+  size_t colByteBytes = data->colorsByte
+                            ? (size_t)data->numPoints * sizeof(OGLColorRGBA_Byte)
+                            : 0;
+
+  size_t totalBytes = posBytes;
+  size_t normOff = 0, uvOff = 0, colFloatOff = 0, colByteOff = 0;
+  if (normBytes) {
+    totalBytes = (totalBytes + 15u) & ~((size_t)15u);
+    normOff = totalBytes;
+    totalBytes += normBytes;
+  }
+  if (uvBytes) {
+    totalBytes = (totalBytes + 15u) & ~((size_t)15u);
+    uvOff = totalBytes;
+    totalBytes += uvBytes;
+  }
+  if (colFloatBytes) {
+    totalBytes = (totalBytes + 15u) & ~((size_t)15u);
+    colFloatOff = totalBytes;
+    totalBytes += colFloatBytes;
+  }
+  if (colByteBytes) {
+    totalBytes = (totalBytes + 15u) & ~((size_t)15u);
+    colByteOff = totalBytes;
+    totalBytes += colByteBytes;
+  }
+
+  if (data->gpuContextGen != gGLContextGen) {
+    data->gpuVBO = 0;
+    data->gpuEBO = 0;
+  }
+  if (!data->gpuVBO)
+    glGenBuffers(1, &data->gpuVBO);
+  if (!data->gpuEBO)
+    glGenBuffers(1, &data->gpuEBO);
+
+  BindVBO(data->gpuVBO);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)totalBytes, NULL, GL_STATIC_DRAW);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)posBytes, data->points);
+  if (normBytes)
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)normOff, (GLsizeiptr)normBytes,
+                    data->normals);
+  if (uvBytes)
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)uvOff, (GLsizeiptr)uvBytes,
+                    data->uvs);
+  if (colFloatBytes)
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)colFloatOff,
+                    (GLsizeiptr)colFloatBytes, data->colorsFloat);
+  if (colByteBytes)
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)colByteOff,
+                    (GLsizeiptr)colByteBytes, data->colorsByte);
+
+  size_t idxBytes = (size_t)data->numTriangles * 3u * sizeof(GLuint);
+  BindEBO(data->gpuEBO);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)idxBytes,
+               &data->triangles[0].vertexIndices[0], GL_STATIC_DRAW);
+
+  data->gpuNormOff = normOff;
+  data->gpuUVOff = uvOff;
+  data->gpuColFloatOff = colFloatOff;
+  data->gpuColByteOff = colByteOff;
+  data->gpuContextGen = gGLContextGen;
+  data->gpuDirty = false;
+}
+
+void OGL_DrawStaticVertexArray(MOVertexArrayData *data) {
+  if (!data || !data->points || !data->triangles || data->numPoints <= 0 ||
+      data->numTriangles <= 0)
+    return;
+
+  if (!data->gpuVBO || !data->gpuEBO || data->gpuDirty ||
+      data->gpuContextGen != gGLContextGen) {
+    OGL_UploadStaticVertexArray(data);
+  } else {
+    BindVBO(data->gpuVBO);
+    BindEBO(data->gpuEBO);
+  }
+
+  Boolean hasNormal = (data->normals != NULL) && gState.lighting;
+  Boolean hasUV = (data->uvs != NULL) && gState.texturing;
+  Boolean hasColorFloat = (data->colorsFloat != NULL) && gState.lighting;
+  Boolean hasColorByte = (data->colorsByte != NULL) && !gState.lighting;
+  Boolean useVertexColor = hasColorFloat || hasColorByte;
+
+  SetAttribEnabled(kAttribLocation_Position, true);
+  glVertexAttribPointer(kAttribLocation_Position, 3, GL_FLOAT, GL_FALSE, 0,
+                        (const void *)0);
+
+  if (hasNormal) {
+    SetAttribEnabled(kAttribLocation_Normal, true);
+    glVertexAttribPointer(kAttribLocation_Normal, 3, GL_FLOAT, GL_FALSE, 0,
+                          (const void *)(uintptr_t)data->gpuNormOff);
+  } else {
+    SetAttribEnabled(kAttribLocation_Normal, false);
+  }
+
+  if (hasUV) {
+    SetAttribEnabled(kAttribLocation_TexCoord, true);
+    glVertexAttribPointer(kAttribLocation_TexCoord, 2, GL_FLOAT, GL_FALSE, 0,
+                          (const void *)(uintptr_t)data->gpuUVOff);
+  } else {
+    SetAttribEnabled(kAttribLocation_TexCoord, false);
+    glVertexAttrib2f(kAttribLocation_TexCoord, 0.0f, 0.0f);
+  }
+
+  if (hasColorFloat) {
+    SetAttribEnabled(kAttribLocation_Color, true);
+    glVertexAttribPointer(kAttribLocation_Color, 4, GL_FLOAT, GL_FALSE, 0,
+                          (const void *)(uintptr_t)data->gpuColFloatOff);
+  } else if (hasColorByte) {
+    SetAttribEnabled(kAttribLocation_Color, true);
+    glVertexAttribPointer(kAttribLocation_Color, 4, GL_UNSIGNED_BYTE, GL_TRUE,
+                          0, (const void *)(uintptr_t)data->gpuColByteOff);
+  } else {
+    SetAttribEnabled(kAttribLocation_Color, false);
+  }
+
+  OGL_FlushDrawState(hasNormal, useVertexColor);
+
+  glDrawElements(GL_TRIANGLES, data->numTriangles * 3, GL_UNSIGNED_INT,
+                 (const void *)0);
+}
+
+void OGL_DisposeStaticVertexArray(MOVertexArrayData *data) {
+  if (!data)
+    return;
+  if ((data->gpuVBO || data->gpuEBO) && data->gpuContextGen == gGLContextGen &&
+      gShader.program != 0) {
+    if (data->gpuVBO) {
+      if (gBoundVBO == data->gpuVBO)
+        BindVBO(0);
+      glDeleteBuffers(1, &data->gpuVBO);
+    }
+    if (data->gpuEBO) {
+      if (gBoundEBO == data->gpuEBO)
+        BindEBO(0);
+      glDeleteBuffers(1, &data->gpuEBO);
+    }
+  }
+  data->gpuVBO = 0;
+  data->gpuEBO = 0;
+  data->gpuContextGen = 0;
+  data->gpuDirty = false;
+}
+
+static void EnsureQuadEBO(int numQuads) {
+  if (numQuads <= gQuadIndexCapacity && gQuadEBO != 0)
     return;
 
   int newCap = gQuadIndexCapacity ? gQuadIndexCapacity : 256;
   while (newCap < numQuads)
     newCap *= 2;
 
-  GLuint *buf =
-      (GLuint *)SDL_realloc(gQuadIndices, (size_t)newCap * 6u * sizeof(GLuint));
+  size_t bytes = (size_t)newCap * 6u * sizeof(GLuint);
+  GLuint *buf = (GLuint *)SDL_malloc(bytes);
   if (!buf)
     DoFatalAlert("OGL: out of memory for quad index buffer");
 
-  for (int q = gQuadIndexCapacity; q < newCap; q++) {
+  for (int q = 0; q < newCap; q++) {
     GLuint base = (GLuint)(q * 4);
     buf[q * 6 + 0] = base + 0;
     buf[q * 6 + 1] = base + 1;
@@ -1907,7 +2145,11 @@ static void EnsureQuadIndices(int numQuads) {
     buf[q * 6 + 5] = base + 3;
   }
 
-  gQuadIndices = buf;
+  if (!gQuadEBO)
+    glGenBuffers(1, &gQuadEBO);
+  BindEBO(gQuadEBO);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)bytes, buf, GL_STATIC_DRAW);
+  SDL_free(buf);
   gQuadIndexCapacity = newCap;
 }
 
@@ -1916,16 +2158,12 @@ void OGL_DrawQuads(const OGLImmediateVertex *verts, int numQuads,
   if (!verts || numQuads <= 0)
     return;
 
-  EnsureQuadIndices(numQuads);
+  EnsureQuadEBO(numQuads);
 
   size_t vertBytes = (size_t)numQuads * 4u * sizeof(OGLImmediateVertex);
-  size_t idxBytes = (size_t)numQuads * 6u * sizeof(GLuint);
-
   size_t vertOff = StreamUpload(GL_ARRAY_BUFFER, gStreamVBO, &gStreamVBOOffset,
                                 &gStreamVBOCapacity, verts, vertBytes);
-  size_t idxOff =
-      StreamUpload(GL_ELEMENT_ARRAY_BUFFER, gStreamEBO, &gStreamEBOOffset,
-                   &gStreamEBOCapacity, gQuadIndices, idxBytes);
+  BindEBO(gQuadEBO);
 
   GLsizei stride = (GLsizei)sizeof(OGLImmediateVertex);
 
@@ -1958,8 +2196,7 @@ void OGL_DrawQuads(const OGLImmediateVertex *verts, int numQuads,
 
   OGL_FlushDrawState(false, useVertexColor);
 
-  glDrawElements(GL_TRIANGLES, numQuads * 6, GL_UNSIGNED_INT,
-                 (const void *)(uintptr_t)idxOff);
+  glDrawElements(GL_TRIANGLES, numQuads * 6, GL_UNSIGNED_INT, (const void *)0);
 }
 
 void OGL_DrawLines(const OGLImmediateVertex *verts, int numVerts, GLenum mode,

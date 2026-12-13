@@ -592,6 +592,8 @@ int		i;
 	vertexArrayData.colorsByte 		= nil;
 	vertexArrayData.colorsFloat		= nil;
 	vertexArrayData.triangles		= nil;
+	vertexArrayData.gpuStatic		= true;
+	vertexArrayData.gpuDirty		= true;
 
 	/* SETUP MATERIAL LIST */
 	//

@@ -19,6 +19,7 @@ uint32_t pcg32_random_r(pcg32_random_t* rng);
 // Helper Wrappers for global instances
 void InitSimRNG(uint64_t seed);
 void InitLocalRNG(void);
+void InitLocalRNGWithSeed(uint64_t seed);
 
 uint32_t SimRandom(void);
 uint32_t LocalRandom(void);
