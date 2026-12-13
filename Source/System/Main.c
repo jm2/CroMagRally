@@ -1116,9 +1116,8 @@ static void PlayArea(void)
 			return;
 		}
 
-		// Pin ProMotion display link to the negotiated lockstep rate for even pacing.
-		if (gTargetFPS > 0)
-			OGL_SetTargetFrameRate(gTargetFPS);
+		// CMR9: races tick at SIM_TICK_HZ on every peer and each renders at its own rate,
+		// so the ProMotion display link is no longer pinned to the lobby's gTargetFPS.
 	}
 
 
