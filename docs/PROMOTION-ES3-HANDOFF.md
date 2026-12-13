@@ -68,7 +68,13 @@ this fixed first, "despite being the harder goal".
 
 **Implementation status:**
 - **Phase 1 (`feat/gles3-renderer`, PR #47):** Complete and CI-green across all 13 jobs. Shader-based ES 3.0 / Core GL 3.3+ renderer landed, `extern/gl4es` and all prior mobile rendering workarounds removed, Android bumped to ES 3.0, headless Linux Mesa ES 3.0 smoke test added.
-- **Phase 2 (`feat/ios-angle-promotion` + `jm2/angle-ios`):** ANGLE Metal XCFramework builder (`jm2/angle-ios`), iOS `SDL_WINDOW_METAL` + EGL/Metal context (`Source/3D/OGL_Context_ANGLE.m`), `CADisplayLink` `preferredFrameRateRange` 120 Hz ProMotion pacing, `SDL_EVENT_WILL_ENTER_BACKGROUND` `glFinish()` GPU drain guard, and achieved-FPS netplay reporting (`OGL_SelectAchievedRefreshRate`). Hardware 120 Hz verification on a ProMotion iPhone/iPad via Metal Performance HUD / Xcode Instruments remains to be run on physical device.
+- **Phase 2 (`feat/ios-angle-promotion` + `jm2/angle-ios`):** ANGLE Metal XCFramework builder (`jm2/angle-ios`), iOS `SDL_WINDOW_METAL` + EGL/Metal context (`Source/3D/OGL_Context_ANGLE.m`), `CADisplayLink` `preferredFrameRateRange` 120 Hz ProMotion pacing (with `OGL_SetTargetFrameRate` retargeting during netplay races), `SDL_EVENT_WILL_ENTER_BACKGROUND` `glFinish()` GPU drain guard for `OGL_DrawScene`/swap, and achieved-FPS netplay reporting (`OGL_SelectAchievedRefreshRate`, flooring below-band sustained rates to even divisor cadences).
+  - **Hardware verification checklist (to run on physical ProMotion device):**
+    - Measure 120 Hz frame pacing via Metal Performance HUD / Xcode Instruments.
+    - Background during a loading screen or level load, then resume: confirm textures remain intact.
+    - Host a LAN race from a ProMotion device with a 60 Hz peer: confirm even 60 Hz pacing on iOS (`OGL_SetTargetFrameRate(60)`).
+    - Toggle Low Power Mode while in the lobby, then host: confirm advertised rate drops cleanly to 60 Hz.
+  - **Notes:** `CMR_USE_IOS_ANGLE=OFF` (Apple OpenGLES fallback) is retained as an unsupported escape hatch and is not built in CI. ANGLE frameworks are stamped `minos 13.0`, though ProMotion `CAFrameRateRange` requires iOS 15+ and upstream ANGLE Metal is primarily exercised on modern iOS releases.
 
 ---
 

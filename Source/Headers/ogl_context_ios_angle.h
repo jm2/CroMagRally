@@ -31,14 +31,22 @@ void OGL_Context_ANGLE_SetSwapInterval(int interval);
 void OGL_Context_ANGLE_SwapWindow(void);
 
 // Lifecycle hooks called from SDL_EVENT_WILL_ENTER_BACKGROUND / DID_ENTER_FOREGROUND.
-// WillEnterBackground drains GPU work with glFinish() and pauses CADisplayLink so
-// Metal never submits command buffers while the app is backgrounded.
+// WillEnterBackground drains in-flight GPU work once with glFinish() and pauses
+// CADisplayLink so OGL_DrawScene() and swap/presentation stop submitting frames
+// while backgrounded (GL uploads outside OGL_DrawScene, such as asset loading,
+// are not individually gated).
 void OGL_Context_ANGLE_WillEnterBackground(void);
 void OGL_Context_ANGLE_DidEnterForeground(void);
 bool OGL_Context_ANGLE_IsBackgrounded(void);
 
-// Returns the real achieved/OS-granted display refresh rate in Hz (e.g. 120 on
+// Pins CADisplayLink to a specific target refresh rate (e.g. a negotiated
+// netplay lockstep clock such as 60 Hz) for even vsync pacing and power savings.
+// Pass <= 0 to restore the panel's maximum ProMotion range.
+void OGL_Context_ANGLE_SetTargetFrameRate(int hz);
+
+// Returns the achieved/OS-granted display refresh rate in Hz (e.g. 120 on
 // ProMotion, 60 in Low Power Mode / Limit Frame Rate / 60 Hz panels).
+// Note: netplay lobby callers sample this in menus before pinning target rate.
 int OGL_Context_ANGLE_GetRefreshRate(void);
 
 #ifdef __cplusplus

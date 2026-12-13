@@ -409,6 +409,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 		target_compile_definitions(${GAME_TARGET} PRIVATE CMR_IOS_ANGLE=1)
 		target_include_directories(${GAME_TARGET} PRIVATE "${CMR_ANGLE_IOS_DIR}/include")
 		if(CMAKE_GENERATOR STREQUAL "Xcode")
+			if(CMAKE_VERSION VERSION_LESS "3.28")
+				message(FATAL_ERROR
+					"iOS ANGLE Xcode builds require CMake 3.28+ for XCFramework linking "
+					"(found ${CMAKE_VERSION}). Upgrade CMake, use a non-Xcode generator, "
+					"or pass -DCMR_USE_IOS_ANGLE=OFF.")
+			endif()
 			target_link_libraries(${GAME_TARGET} PRIVATE
 				"${CMR_ANGLE_IOS_DIR}/libEGL.xcframework"
 				"${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework"
