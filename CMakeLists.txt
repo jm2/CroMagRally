@@ -242,6 +242,19 @@ if(NOT DEFINED POMME_BUILD_TESTING)
 endif()
 add_subdirectory(extern/Pomme)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+	# Emit DWARF debug info for statically linked SDL3 and Pomme in Apple Release
+	# builds so the sibling CroMagRally.app.dSYM resolves file/line frames inside
+	# them too; the shipped binary remains stripped by DEPLOYMENT_POSTPROCESSING.
+	foreach(_apple_dep SDL3-static Pomme)
+		if(TARGET ${_apple_dep})
+			target_compile_options(${_apple_dep} PRIVATE $<$<CONFIG:Release>:-g>)
+			set_property(TARGET ${_apple_dep} PROPERTY
+				XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS[variant=Release] "YES")
+		endif()
+	endforeach()
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 	add_compile_definitions(__IOS__)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
