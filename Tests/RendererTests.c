@@ -384,6 +384,109 @@ static void TestCameraInterpolation(void) {
   CHECK(memcmp(&out, &farCur, sizeof(out)) == 0);
 }
 
+// The 16-bit terrain path must hold exactly the texels the RGBA8 path produced:
+// expanding each 5551 channel back to 8 bits must reproduce the RGBA8 output
+// for every possible 1555 input, with and without gamma, opaque or not.
+static void TestTexture1555To5551MatchesRGBA8(void) {
+  uint8_t ramp8[256];
+  uint16_t ramp5[32];
+  float rampF[256];
+  OGL_InitGammaTables(ramp8, ramp5, rampF, 1.5);
+
+  enum { kCount = 65536 };
+  uint16_t *src = (uint16_t *)malloc(kCount * sizeof(uint16_t));
+  uint16_t *packed = (uint16_t *)malloc(kCount * sizeof(uint16_t));
+  uint8_t *rgba8 = (uint8_t *)malloc(kCount * 4);
+  CHECK(src && packed && rgba8);
+  for (int i = 0; i < kCount; i++)
+    src[i] = (uint16_t)i;
+
+  const GLint destFormats[] = {GL_RGB, GL_RGBA, GL_RGB5, GL_RGB5_A1};
+  for (size_t d = 0; d < sizeof(destFormats) / sizeof(destFormats[0]); d++) {
+    for (int gammaOff = 0; gammaOff <= 1; gammaOff++) {
+      // 256 x 256 exercises the multi-row path as well.
+      CHECK(OGL_ConvertTexture1555ToRGBA5551(src, 256, 256, destFormats[d],
+                                             gammaOff != 0, ramp5, packed));
+      CHECK(OGL_ConvertTextureToRGBA8(src, 256, 256, GL_BGRA, destFormats[d],
+                                      GL_UNSIGNED_SHORT_1_5_5_5_REV,
+                                      gammaOff != 0, ramp8, ramp5, rgba8));
+      for (int i = 0; i < kCount; i++) {
+        uint16_t q = packed[i];
+        uint16_t r5 = (q >> 11) & 0x1F;
+        uint16_t g5 = (q >> 6) & 0x1F;
+        uint16_t b5 = (q >> 1) & 0x1F;
+        CHECK(rgba8[i * 4 + 0] == (uint8_t)((r5 << 3) | (r5 >> 2)));
+        CHECK(rgba8[i * 4 + 1] == (uint8_t)((g5 << 3) | (g5 >> 2)));
+        CHECK(rgba8[i * 4 + 2] == (uint8_t)((b5 << 3) | (b5 >> 2)));
+        CHECK(rgba8[i * 4 + 3] == ((q & 1) ? 255 : 0));
+      }
+    }
+  }
+
+  // Opaque destinations force alpha on even when the source alpha bit is 0.
+  uint16_t clear = 0x7FFF;
+  uint16_t out = 0;
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(&clear, 1, 1, GL_RGB, true, ramp5,
+                                         &out));
+  CHECK(out == 0xFFFF);
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(&clear, 1, 1, GL_RGBA, true, ramp5,
+                                         &out));
+  CHECK(out == 0xFFFE);
+  CHECK(!OGL_ConvertTexture1555ToRGBA5551(NULL, 1, 1, GL_RGB, true, ramp5,
+                                          &out));
+
+  free(src);
+  free(packed);
+  free(rgba8);
+}
+
+static void TestOpaqueTextureDetection(void) {
+  uint8_t rgba[4 * 3] = {1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255};
+  CHECK(OGL_RGBA8PixelsAreOpaque(rgba, 3));
+  rgba[7] = 254;
+  CHECK(!OGL_RGBA8PixelsAreOpaque(rgba, 3));
+  CHECK(OGL_RGBA8PixelsAreOpaque(rgba, 1)); // only the first texel counted
+  CHECK(!OGL_RGBA8PixelsAreOpaque(NULL, 1));
+
+  uint16_t packed[3] = {0xFFFF, 0x0001, 0x8421};
+  CHECK(OGL_RGBA5551PixelsAreOpaque(packed, 3));
+  packed[2] = 0x8420;
+  CHECK(!OGL_RGBA5551PixelsAreOpaque(packed, 3));
+  CHECK(!OGL_RGBA5551PixelsAreOpaque(NULL, 1));
+
+  // Terrain: 1555 source into a GL_RGB texture is always opaque, even where
+  // the source alpha bit is clear; into GL_RGBA it keeps the cutout.
+  uint8_t ramp8[256];
+  uint16_t ramp5[32];
+  float rampF[256];
+  OGL_InitGammaTables(ramp8, ramp5, rampF, 1.0);
+  uint16_t src[2] = {0x7FFF, 0xFFFF};
+  uint16_t out[2];
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(src, 2, 1, GL_RGB, true, ramp5, out));
+  CHECK(OGL_RGBA5551PixelsAreOpaque(out, 2));
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(src, 2, 1, GL_RGBA, true, ramp5, out));
+  CHECK(!OGL_RGBA5551PixelsAreOpaque(out, 2));
+}
+
+static void TestAlphaTestCannotDiscard(void) {
+  // Alpha test off: nothing to discard.
+  CHECK(OGL_AlphaTestCannotDiscard(0, true, 0.0f, true, false));
+
+  for (int mode = 1; mode <= 2; mode++) {
+    // Opaque colour, opaque texture (terrain, most BG3D materials).
+    CHECK(OGL_AlphaTestCannotDiscard(mode, false, 1.0f, true, true));
+    // Opaque untextured colour.
+    CHECK(OGL_AlphaTestCannotDiscard(mode, false, 1.0f, false, false));
+    // Cutout or unknown texture (trees, foliage, sprites): may discard.
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, false, 1.0f, true, false));
+    // Fading colour: may discard.
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, false, 0.5f, true, true));
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, false, NAN, false, false));
+    // Per-vertex alpha is unknown: may discard.
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, true, 1.0f, false, false));
+  }
+}
+
 static void TestAchievedRefreshRate(void) {
   // ProMotion 120 Hz running smoothly (minor swap jitter still reports 120)
   CHECK(OGL_SelectAchievedRefreshRate(120, 120, 118) == 120);
@@ -439,6 +542,9 @@ int main(void) {
   TestTextureConversion();
   TestTransformInterpolation();
   TestCameraInterpolation();
+  TestTexture1555To5551MatchesRGBA8();
+  TestOpaqueTextureDetection();
+  TestAlphaTestCannotDiscard();
   TestAchievedRefreshRate();
   printf("PASS: RendererTests\n");
   return 0;

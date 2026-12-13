@@ -300,6 +300,27 @@ static inline uint8_t Expand5To8(uint16_t v5) {
   return (uint8_t)((v5 << 3) | (v5 >> 2));
 }
 
+static inline bool ForcesOpaqueAlpha(GLint destFormat) {
+  return destFormat == GL_RGB || destFormat == GL_RGB8 || destFormat == GL_RGB5;
+}
+
+// Decode one packed ARGB 1555 texel (host endian after File.c ByteswapInts):
+// bit 15 = A, bits 14..10 = R, bits 9..5 = G, bits 4..0 = B. Gamma is applied
+// in 5-bit space, so the result is still exactly representable in 5 bits.
+static inline void Decode1555(uint16_t p, bool noGammaFix, bool forceOpaque,
+                              const uint16_t gammaRamp5[32], uint16_t *r5,
+                              uint16_t *g5, uint16_t *b5, uint16_t *a1) {
+  *r5 = (p >> 10) & 0x1F;
+  *g5 = (p >> 5) & 0x1F;
+  *b5 = p & 0x1F;
+  *a1 = forceOpaque ? 1 : ((p >> 15) & 0x01);
+  if (!noGammaFix) {
+    *r5 = gammaRamp5[*r5];
+    *g5 = gammaRamp5[*g5];
+    *b5 = gammaRamp5[*b5];
+  }
+}
+
 bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
                                GLint srcFormat, GLint destFormat,
                                GLint dataType, bool noGammaFix,
@@ -310,8 +331,7 @@ bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
     return false;
 
   const size_t numPixels = (size_t)width * (size_t)height;
-  const bool forceOpaqueAlpha =
-      (destFormat == GL_RGB || destFormat == GL_RGB8 || destFormat == GL_RGB5);
+  const bool forceOpaqueAlpha = ForcesOpaqueAlpha(destFormat);
   const bool quantizeAlpha1Bit = (destFormat == GL_RGB5_A1);
 
   if (dataType == GL_UNSIGNED_BYTE) {
@@ -382,29 +402,69 @@ bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
   }
 
   if (dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV && srcFormat == GL_BGRA) {
-    // Packed 16-bit ARGB 1555 (host endian after File.c ByteswapInts):
-    // bit 15 = A, bits 14..10 = R, bits 9..5 = G, bits 4..0 = B.
     const uint16_t *src = (const uint16_t *)srcPixels;
     for (size_t i = 0; i < numPixels; i++) {
-      uint16_t p = src[i];
-      uint16_t r5 = (p >> 10) & 0x1F;
-      uint16_t g5 = (p >> 5) & 0x1F;
-      uint16_t b5 = p & 0x1F;
-      uint16_t a1 = (p >> 15) & 0x01;
-      if (!noGammaFix) {
-        r5 = gammaRamp5[r5];
-        g5 = gammaRamp5[g5];
-        b5 = gammaRamp5[b5];
-      }
+      uint16_t r5, g5, b5, a1;
+      Decode1555(src[i], noGammaFix, forceOpaqueAlpha, gammaRamp5, &r5, &g5,
+                 &b5, &a1);
       dstRGBA8[i * 4 + 0] = Expand5To8(r5);
       dstRGBA8[i * 4 + 1] = Expand5To8(g5);
       dstRGBA8[i * 4 + 2] = Expand5To8(b5);
-      dstRGBA8[i * 4 + 3] = forceOpaqueAlpha ? 255 : (a1 ? 255 : 0);
+      dstRGBA8[i * 4 + 3] = a1 ? 255 : 0;
     }
     return true;
   }
 
   return false;
+}
+
+bool OGL_ConvertTexture1555ToRGBA5551(const void *srcPixels, int width,
+                                      int height, GLint destFormat,
+                                      bool noGammaFix,
+                                      const uint16_t gammaRamp5[32],
+                                      uint16_t *dstRGBA5551) {
+  if (!srcPixels || !dstRGBA5551 || width <= 0 || height <= 0)
+    return false;
+
+  const size_t numPixels = (size_t)width * (size_t)height;
+  const bool forceOpaqueAlpha = ForcesOpaqueAlpha(destFormat);
+  const uint16_t *src = (const uint16_t *)srcPixels;
+  for (size_t i = 0; i < numPixels; i++) {
+    uint16_t r5, g5, b5, a1;
+    Decode1555(src[i], noGammaFix, forceOpaqueAlpha, gammaRamp5, &r5, &g5, &b5,
+               &a1);
+    // GL_UNSIGNED_SHORT_5_5_5_1: bits 15..11 = R, 10..6 = G, 5..1 = B, 0 = A.
+    dstRGBA5551[i] = (uint16_t)((r5 << 11) | (g5 << 6) | (b5 << 1) | a1);
+  }
+  return true;
+}
+
+bool OGL_RGBA8PixelsAreOpaque(const uint8_t *rgba, size_t pixelCount) {
+  if (!rgba)
+    return false;
+  for (size_t i = 0; i < pixelCount; i++) {
+    if (rgba[i * 4 + 3] != 255)
+      return false;
+  }
+  return true;
+}
+
+bool OGL_RGBA5551PixelsAreOpaque(const uint16_t *pixels, size_t pixelCount) {
+  if (!pixels)
+    return false;
+  for (size_t i = 0; i < pixelCount; i++) {
+    if ((pixels[i] & 1u) == 0)
+      return false;
+  }
+  return true;
+}
+
+bool OGL_AlphaTestCannotDiscard(int alphaMode, bool useVertexColor,
+                                float colorAlpha, bool textured,
+                                bool textureOpaque) {
+  if (alphaMode == 0)
+    return true;
+  return !useVertexColor && colorAlpha >= 1.0f && (!textured || textureOpaque);
 }
 
 static int SnapNearStandardRefreshTier(int hz) {
