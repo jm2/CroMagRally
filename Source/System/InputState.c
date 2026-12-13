@@ -48,3 +48,10 @@ uint32_t InputEdgeLatch_Take(InputEdgeLatch* latch)
   latch->pendingNew = 0;
   return edges;
 }
+
+uint32_t InputEdgeLatch_TakeUplink(InputEdgeLatch* latch, uint32_t* held)
+{
+  uint32_t edges = InputEdgeLatch_Take(latch);
+  *held = latch->level | edges;
+  return edges;
+}

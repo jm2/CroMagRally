@@ -168,6 +168,34 @@ static void TestEdgeLatch(void)
 	InputEdgeLatch_Sample(&latch, 0);
 	InputEdgeLatch_Sample(&latch, A);
 	CHECK(InputEdgeLatch_Take(&latch) == A);
+
+			// LAN client uplink: each packet carries the presses since the previous one, and
+			// the host applies exactly those. Deriving them from two packets' held bits
+			// (held & ~prevHeld) would miss a release and re-press between packets, and would
+			// turn a key held as the pause menu closes into a press against its neutral packets.
+
+	uint32_t held, prevHeld;
+	InputEdgeLatch_Reset(&latch);
+	InputEdgeLatch_Sample(&latch, A);
+	CHECK(InputEdgeLatch_TakeUplink(&latch, &held) == A && held == A);		// pressed
+	CHECK(InputEdgeLatch_TakeUplink(&latch, &held) == 0 && held == A);		// held
+	prevHeld = held;
+	InputEdgeLatch_Sample(&latch, 0);
+	InputEdgeLatch_Sample(&latch, A);										// released and re-pressed
+	CHECK(InputEdgeLatch_TakeUplink(&latch, &held) == A && held == A);
+	CHECK((held & ~prevHeld) == 0);											// what deriving would have seen
+	InputEdgeLatch_Sample(&latch, 0);
+	InputEdgeLatch_Sample(&latch, B);
+	InputEdgeLatch_Sample(&latch, 0);										// a tap already released
+	CHECK(InputEdgeLatch_TakeUplink(&latch, &held) == B && held == B);
+	CHECK(InputEdgeLatch_TakeUplink(&latch, &held) == 0 && held == 0);
+
+	InputEdgeLatch_Reset(&latch);
+	prevHeld = 0;															// the menu's neutral packets
+	InputEdgeLatch_Sample(&latch, A);										// confirm held as the menu closes
+	InputEdgeLatch_Take(&latch);											// discarded on the way out
+	CHECK(InputEdgeLatch_TakeUplink(&latch, &held) == 0 && held == A);		// held, not pressed
+	CHECK((held & ~prevHeld) == A);											// what deriving would have seen
 }
 
 

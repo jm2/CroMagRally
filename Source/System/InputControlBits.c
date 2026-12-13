@@ -207,21 +207,23 @@ Boolean GetLocalTickPress(short player, uint32_t control)
 /******************* TAKE LOCAL UPLINK INPUT *********************/
 //
 // LAN client: the controls for the next input packet to the host, as last read (host
-// packets overwrite gPlayerInfo meanwhile). A press since the previous packet is sent as
-// held even if the key is already up again, so the host (which derives edges from
-// successive packets) sees every tap exactly once.
+// packets overwrite gPlayerInfo meanwhile). *controlBitsNew is every press since the
+// previous packet, which the host applies as that tick's presses: each tap reaches it
+// exactly once, even one released and pressed again between packets. A press is also
+// sent as held, even if the key is already up again.
 //
 
-void TakeLocalUplinkInput(short playerNum, uint32_t *controlBits, OGLVector2D *analogSteering)
+void TakeLocalUplinkInput(short playerNum, uint32_t *controlBits, uint32_t *controlBitsNew, OGLVector2D *analogSteering)
 {
 	if (gLocalUplinkNeutral)										// pause menu: the car gets no controls, and no press is taken
 	{
 		*controlBits = 0;
+		*controlBitsNew = 0;
 		*analogSteering = (OGLVector2D) {0, 0};
 		return;
 	}
 
-	*controlBits = gLocalInputEdges[playerNum].level | InputEdgeLatch_Take(&gLocalInputEdges[playerNum]);
+	*controlBitsNew = InputEdgeLatch_TakeUplink(&gLocalInputEdges[playerNum], controlBits);
 	*analogSteering = gLocalAnalogSteering[playerNum];
 }
 

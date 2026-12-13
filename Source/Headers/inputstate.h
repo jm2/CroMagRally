@@ -32,3 +32,7 @@ typedef struct {
 void InputEdgeLatch_Reset(InputEdgeLatch* latch);
 void InputEdgeLatch_Sample(InputEdgeLatch* latch, uint32_t level);
 uint32_t InputEdgeLatch_Take(InputEdgeLatch* latch);
+
+// Take for an uplink packet: returns the presses since the last take, and sets *held to
+// the bits down now plus those presses (a tap already released is still sent as held).
+uint32_t InputEdgeLatch_TakeUplink(InputEdgeLatch* latch, uint32_t* held);

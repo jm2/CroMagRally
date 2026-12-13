@@ -132,7 +132,7 @@ typedef struct
 	uint32_t			frameCounter;					// host frame (gHostSendCounter)
 	uint32_t			simTick;						// gSimulationFrame (diagnostic)
 	uint32_t			controlBits[MAX_PLAYERS];
-	uint32_t			controlBitsNew[MAX_PLAYERS];	// HOST-DERIVED edges (clients apply verbatim)
+	uint32_t			controlBitsNew[MAX_PLAYERS];	// presses this tick, as the host applied them (clients apply verbatim)
 	OGLVector2D			analogSteering[MAX_PLAYERS];
 	OGLPoint3D			syncPos[MAX_PLAYERS];			// Authoritative position from Host (rubber-band feed)
 	float				syncRotY[MAX_PLAYERS];			// Authoritative Y-Rotation (Heading)
@@ -157,7 +157,8 @@ typedef struct
 	uint8_t				pad;
 	uint32_t			inputSeq;						// monotonic, client-owned (was frameCounter)
 	uint32_t			lastHostFrameSeen;				// RTT/diagnostics
-	uint32_t			controlBits;
+	uint32_t			controlBits;					// held, or pressed since the previous packet
+	uint32_t			controlBitsNew;					// pressed since the previous packet (a subset of controlBits)
 	OGLVector2D			analogSteering;
 }NetClientControlInfoMessageType;
 _Static_assert(sizeof(NetClientControlInfoMessageType) <= kNSpMaxMessageLength, "client msg fits");
