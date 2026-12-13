@@ -315,8 +315,10 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
     st->maxTravel = 46.0f * s;
     // Wider input throw than visual nub travel keeps steering smooth and
     // non-twitchy while the nub glides linearly to the ring rim at full lock.
+    // Tie restX to inputTravel so full left lock lands ~24 units inside the
+    // left safe edge at every scale without clipping against the screen bezel.
     st->inputTravel = 74.0f * s;
-    st->restX = safeLeft + 66.0f * s;
+    st->restX = safeLeft + st->inputTravel + 24.0f * s;
     st->restY = safeBottom - 74.0f * s;
     st->claimRadius = 96.0f * s;
     st->zoneMinX = safeLeft + st->ringDiameter * 0.45f;

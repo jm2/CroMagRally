@@ -391,6 +391,33 @@ static void TestMenuAndRacingContexts(void) {
   TouchControls_Evaluate(&state, &cfg, &raceLayout);
   CHECK(!state.stickFingerActive);
   CHECK(fabsf(state.output.steerX) < 0.001f);
+
+  // Full left lock on fixed WheelStick must be comfortably reachable at Large
+  // scale with zero left inset (drag to 16 units from the left screen edge).
+  TouchConfig largeCfg = cfg;
+  largeCfg.scale = kTouchScale_Large;
+  TouchSafeInsets zeroInsets = {0, 0, 0, 0};
+  const float testWidths[] = {1067.0f, 854.0f, 640.0f};
+  for (int wIdx = 0; wIdx < 3; wIdx++) {
+    TouchLayout largeRace;
+    TouchControls_ComputeLayout(testWidths[wIdx], 480.0f, &zeroInsets,
+                                kTouchContext_Racing, &largeCfg, &largeRace);
+    float sx = largeRace.stick.restX / largeRace.logicalWidth + 0.5f;
+    float sy = largeRace.stick.restY / largeRace.logicalHeight + 0.5f;
+    float leftEdge16NormX = 16.0f / largeRace.logicalWidth;
+    CHECK(TouchControls_HandleFingerDown(&state, &largeCfg, &largeRace, 1,
+                                         SDL_TOUCH_DEVICE_DIRECT, "",
+                                         (SDL_FingerID)(20 + wIdx), sx, sy));
+    TouchControls_HandleFingerMotion(&state, &largeRace, 1,
+                                     SDL_TOUCH_DEVICE_DIRECT, "",
+                                     (SDL_FingerID)(20 + wIdx), leftEdge16NormX,
+                                     sy);
+    TouchControls_Evaluate(&state, &largeCfg, &largeRace);
+    CHECK(state.stickFingerActive);
+    CHECK(state.output.steerX < -0.99f);
+    TouchControls_HandleFingerUp(&state, 1, (SDL_FingerID)(20 + wIdx));
+    TouchControls_Evaluate(&state, &largeCfg, &largeRace);
+  }
 }
 
 static void TestFloatingStickArrowsAndAutoGas(void) {
