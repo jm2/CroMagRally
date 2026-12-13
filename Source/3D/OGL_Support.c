@@ -1180,7 +1180,12 @@ static void MaybeDumpSmokeFrame(void) {
   if (w <= 0 || h <= 0)
     return;
 
-  uint8_t *rgba = (uint8_t *)SDL_malloc((size_t)w * (size_t)h * 4);
+  // Zero-filled: glReadPixels leaves pixels outside the drawable undefined, and
+  // the drawable can be smaller than the window. Under SDL's offscreen driver
+  // the window goes fullscreen at the 1024x768 display mode while the EGL
+  // pbuffer stays 640x480, and Mesa 26 then leaves those bytes untouched, so an
+  // uninitialized buffer made the dump differ from run to run.
+  uint8_t *rgba = (uint8_t *)SDL_calloc((size_t)w * (size_t)h, 4);
   if (!rgba) {
     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                  "SMOKE_FRAME_DUMP: failed to allocate %dx%d framebuffer", w,
