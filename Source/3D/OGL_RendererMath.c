@@ -276,3 +276,31 @@ bool OGL_ConvertTexture1555ToRGBA5551(const void *srcPixels, int width,
   }
   return true;
 }
+
+bool OGL_RGBA8PixelsAreOpaque(const uint8_t *rgba, size_t pixelCount) {
+  if (!rgba)
+    return false;
+  for (size_t i = 0; i < pixelCount; i++) {
+    if (rgba[i * 4 + 3] != 255)
+      return false;
+  }
+  return true;
+}
+
+bool OGL_RGBA5551PixelsAreOpaque(const uint16_t *pixels, size_t pixelCount) {
+  if (!pixels)
+    return false;
+  for (size_t i = 0; i < pixelCount; i++) {
+    if ((pixels[i] & 1u) == 0)
+      return false;
+  }
+  return true;
+}
+
+bool OGL_AlphaTestCannotDiscard(int alphaMode, bool useVertexColor,
+                                float colorAlpha, bool textured,
+                                bool textureOpaque) {
+  if (alphaMode == 0)
+    return true;
+  return !useVertexColor && colorAlpha >= 1.0f && (!textured || textureOpaque);
+}

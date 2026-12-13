@@ -260,8 +260,8 @@ static void TestTexture1555To5551MatchesRGBA8(void) {
   for (int i = 0; i < kCount; i++)
     src[i] = (uint16_t)i;
 
-  const GLint destFormats[2] = {GL_RGB, GL_RGBA};
-  for (int d = 0; d < 2; d++) {
+  const GLint destFormats[] = {GL_RGB, GL_RGBA, GL_RGB5, GL_RGB5_A1};
+  for (size_t d = 0; d < sizeof(destFormats) / sizeof(destFormats[0]); d++) {
     for (int gammaOff = 0; gammaOff <= 1; gammaOff++) {
       // 256 x 256 exercises the multi-row path as well.
       CHECK(OGL_ConvertTexture1555ToRGBA5551(src, 256, 256, destFormats[d],
@@ -299,6 +299,53 @@ static void TestTexture1555To5551MatchesRGBA8(void) {
   free(rgba8);
 }
 
+static void TestOpaqueTextureDetection(void) {
+  uint8_t rgba[4 * 3] = {1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255};
+  CHECK(OGL_RGBA8PixelsAreOpaque(rgba, 3));
+  rgba[7] = 254;
+  CHECK(!OGL_RGBA8PixelsAreOpaque(rgba, 3));
+  CHECK(OGL_RGBA8PixelsAreOpaque(rgba, 1)); // only the first texel counted
+  CHECK(!OGL_RGBA8PixelsAreOpaque(NULL, 1));
+
+  uint16_t packed[3] = {0xFFFF, 0x0001, 0x8421};
+  CHECK(OGL_RGBA5551PixelsAreOpaque(packed, 3));
+  packed[2] = 0x8420;
+  CHECK(!OGL_RGBA5551PixelsAreOpaque(packed, 3));
+  CHECK(!OGL_RGBA5551PixelsAreOpaque(NULL, 1));
+
+  // Terrain: 1555 source into a GL_RGB texture is always opaque, even where
+  // the source alpha bit is clear; into GL_RGBA it keeps the cutout.
+  uint8_t ramp8[256];
+  uint16_t ramp5[32];
+  float rampF[256];
+  OGL_InitGammaTables(ramp8, ramp5, rampF, 1.0);
+  uint16_t src[2] = {0x7FFF, 0xFFFF};
+  uint16_t out[2];
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(src, 2, 1, GL_RGB, true, ramp5, out));
+  CHECK(OGL_RGBA5551PixelsAreOpaque(out, 2));
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(src, 2, 1, GL_RGBA, true, ramp5, out));
+  CHECK(!OGL_RGBA5551PixelsAreOpaque(out, 2));
+}
+
+static void TestAlphaTestCannotDiscard(void) {
+  // Alpha test off: nothing to discard.
+  CHECK(OGL_AlphaTestCannotDiscard(0, true, 0.0f, true, false));
+
+  for (int mode = 1; mode <= 2; mode++) {
+    // Opaque colour, opaque texture (terrain, most BG3D materials).
+    CHECK(OGL_AlphaTestCannotDiscard(mode, false, 1.0f, true, true));
+    // Opaque untextured colour.
+    CHECK(OGL_AlphaTestCannotDiscard(mode, false, 1.0f, false, false));
+    // Cutout or unknown texture (trees, foliage, sprites): may discard.
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, false, 1.0f, true, false));
+    // Fading colour: may discard.
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, false, 0.5f, true, true));
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, false, NAN, false, false));
+    // Per-vertex alpha is unknown: may discard.
+    CHECK(!OGL_AlphaTestCannotDiscard(mode, true, 1.0f, false, false));
+  }
+}
+
 int main(void) {
   TestOrthoMatrix();
   TestMatrixPostMultiplyOrder();
@@ -306,6 +353,8 @@ int main(void) {
   TestLightDirectionTransform();
   TestTextureConversion();
   TestTexture1555To5551MatchesRGBA8();
+  TestOpaqueTextureDetection();
+  TestAlphaTestCannotDiscard();
   printf("PASS: RendererTests\n");
   return 0;
 }

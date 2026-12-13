@@ -52,6 +52,21 @@ bool OGL_ConvertTexture1555ToRGBA5551(const void *srcPixels, int width,
                                       const uint16_t gammaRamp5[32],
                                       uint16_t *dstRGBA5551);
 
+// True when every texel is fully opaque: alpha byte 255 (RGBA8) or alpha bit 1
+// (RGBA 5551). Such a texture samples alpha 1 under any filtering.
+bool OGL_RGBA8PixelsAreOpaque(const uint8_t *rgba, size_t pixelCount);
+bool OGL_RGBA5551PixelsAreOpaque(const uint16_t *pixels, size_t pixelCount);
+
+// True when a draw's alpha test cannot discard any fragment, so the
+// discard-free shader variant renders it identically. The fragment shader
+// tests (vertex colour alpha, or else the current colour's alpha, clamped to
+// 0..1) x (texture alpha when textured), so that is 1 whenever no per-vertex
+// alpha is used, the current colour is opaque, and any bound texture is fully
+// opaque. alphaMode 0 means the alpha test is off.
+bool OGL_AlphaTestCannotDiscard(int alphaMode, bool useVertexColor,
+                                float colorAlpha, bool textured,
+                                bool textureOpaque);
+
 #ifdef __cplusplus
 }
 #endif

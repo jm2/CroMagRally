@@ -174,6 +174,12 @@ static int gQuadIndexCapacity = 0;
 static GLuint gBoundTexture = 0;
 static OGLTexWrapCacheEntry gTexWrapCache[TEX_WRAP_CACHE_SIZE];
 
+// Indexed by texture name: 1 when every texel of that texture is fully opaque
+// (set by OGL_TextureMap_Load, the only place textures are created, and
+// cleared by OGL_DeleteTextures). Unknown names read as not opaque.
+static uint8_t *gTextureOpaque = NULL;
+static size_t gTextureOpaqueCapacity = 0;
+
 static float gSceneAmbient[3] = {0.3f, 0.3f, 0.3f};
 static int gNumFillLights = 0;
 static float gLightDirEye[MAX_FILL_LIGHTS][3];
@@ -185,6 +191,35 @@ static uint8_t gDirtyMatrices = kAllShaderVariants;
 static uint8_t gDirtyNormalMatrix = kAllShaderVariants;
 static uint8_t gDirtyLights = kAllShaderVariants;
 static int gBoundShaderVariant = -1;
+
+// Draws per shader variant since the start of the current frame (smoke runs
+// log them with the frame dump, so the opaque variant can't silently go unused).
+static uint32_t gShaderVariantDraws[kNumShaderVariants];
+
+static void SetTextureOpaque(GLuint textureName, bool opaque) {
+  if (textureName == 0)
+    return;
+  if ((size_t)textureName >= gTextureOpaqueCapacity) {
+    if (!opaque)
+      return; // unknown names already read as not opaque
+    size_t newCapacity = gTextureOpaqueCapacity ? gTextureOpaqueCapacity : 256;
+    while (newCapacity <= (size_t)textureName)
+      newCapacity *= 2;
+    uint8_t *grown = (uint8_t *)SDL_realloc(gTextureOpaque, newCapacity);
+    if (!grown)
+      return; // fall back to the alpha-test shader for this texture
+    SDL_memset(grown + gTextureOpaqueCapacity, 0,
+               newCapacity - gTextureOpaqueCapacity);
+    gTextureOpaque = grown;
+    gTextureOpaqueCapacity = newCapacity;
+  }
+  gTextureOpaque[textureName] = opaque ? 1 : 0;
+}
+
+static bool IsTextureOpaque(GLuint textureName) {
+  return textureName != 0 && (size_t)textureName < gTextureOpaqueCapacity &&
+         gTextureOpaque[textureName] != 0;
+}
 
 int gPolysThisFrame;
 int gVRAMUsedThisFrame = 0;
@@ -532,8 +567,15 @@ static size_t StreamUpload(GLenum target, GLuint buffer, size_t *offset,
 
 static void OGL_FlushDrawState(Boolean hasNormal, Boolean useVertexColor) {
   const int alphaMode = gState.alphaTest ? (int)gState.alphaMode : 0;
+  // The alpha test stays enabled for nearly every draw, so choose the variant
+  // by whether it could discard anything: opaque terrain, opaque materials and
+  // untextured opaque colours take the discard-free shader.
+  const bool cannotDiscard = OGL_AlphaTestCannotDiscard(
+      alphaMode, useVertexColor, gState.color[3], gState.texturing,
+      IsTextureOpaque(gBoundTexture));
   const int variant =
-      (alphaMode != 0) ? kShaderVariant_AlphaTest : kShaderVariant_Opaque;
+      cannotDiscard ? kShaderVariant_Opaque : kShaderVariant_AlphaTest;
+  gShaderVariantDraws[variant]++;
   OGLShaderProgram *sp = &gShaders[variant];
   const uint8_t variantBit = (uint8_t)(1u << variant);
 
@@ -1154,6 +1196,9 @@ static void MaybeDumpSmokeFrame(void) {
   if (ok) {
     SDL_Log("SMOKE_FRAME_DUMP: wrote %dx%d to %s (draw #%d)", w, h, dumpPath,
             sDrawCount);
+    SDL_Log("SMOKE_SHADER_VARIANTS: opaque=%u alphatest=%u",
+            (unsigned)gShaderVariantDraws[kShaderVariant_Opaque],
+            (unsigned)gShaderVariantDraws[kShaderVariant_AlphaTest]);
   } else {
     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                  "SMOKE_FRAME_DUMP: failed to write %dx%d to %s: %s", w, h,
@@ -1174,6 +1219,8 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
   /* UPDATE WINDOW SIZE ONCE PER FRAME */
 
   SDL_GetWindowSizeInPixels(gSDLWindow, &gGameWindowWidth, &gGameWindowHeight);
+
+  SDL_memset(gShaderVariantDraws, 0, sizeof(gShaderVariantDraws));
 
   /* PREPARE STREAMING BUFFERS FOR NEW FRAME */
 
@@ -1505,6 +1552,13 @@ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
                  srcFormat, dataType);
   }
 
+  // Fully opaque textures let draws that would only alpha-test them use the
+  // discard-free shader (see OGL_FlushDrawState).
+  const size_t pixelCount = (size_t)width * (size_t)height;
+  const bool opaque =
+      packed16 ? OGL_RGBA5551PixelsAreOpaque((const uint16_t *)pixels, pixelCount)
+               : OGL_RGBA8PixelsAreOpaque((const uint8_t *)pixels, pixelCount);
+
   /* GET A UNIQUE TEXTURE NAME & INITIALIZE IT */
 
   glGenTextures(1, &textureName);
@@ -1514,6 +1568,7 @@ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
   }
 
   gNumTexturesAllocated++;
+  SetTextureOpaque(textureName, opaque);
 
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, textureName);
@@ -1643,6 +1698,7 @@ void OGL_DeleteTextures(GLsizei count, const GLuint *textures) {
       continue;
     if (gBoundTexture == tex)
       gBoundTexture = 0;
+    SetTextureOpaque(tex, false);
     OGLTexWrapCacheEntry *entry = &gTexWrapCache[tex % TEX_WRAP_CACHE_SIZE];
     if (entry->tex == tex)
       entry->tex = 0;
