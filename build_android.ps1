@@ -287,6 +287,7 @@ function Build-Abi {
         "-DBUILD_SDL_FROM_SOURCE=ON" `
         "-DSDL_SHARED=ON" `
         "-DSDL_STATIC=OFF" `
+        "-DBUILD_TESTING=OFF" `
         "-DCMAKE_BUILD_TYPE=Release"
     if ($LASTEXITCODE -ne 0) {
         throw "CMake configuration failed for $AbiName."

@@ -174,6 +174,13 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      - name: Cache ANGLE iOS frameworks
+        if: matrix.target.name == 'iOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/angle-ios
+          key: angle-ios-${{ hashFiles('build_ios.sh') }}
+
       - name: Compile unsigned ${{ matrix.target.name }} ${{ matrix.destination }} app
         env:
           CODE_SIGNING_ALLOWED: "NO"

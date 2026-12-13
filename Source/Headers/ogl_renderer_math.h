@@ -67,6 +67,13 @@ bool OGL_AlphaTestCannotDiscard(int alphaMode, bool useVertexColor,
                                 float colorAlpha, bool textured,
                                 bool textureOpaque);
 
+// Reconcile the panel's static maximum refresh rate, the OS-granted
+// CADisplayLink cadence, and the sustained swap cadence into the actual
+// refresh rate to advertise to netplay (e.g. 120 Hz on ProMotion, 60 Hz in
+// Low Power Mode or when presentation is capped/throttled).
+int OGL_SelectAchievedRefreshRate(int displayMaxHz, int displayLinkHz,
+                                  int measuredSwapHz);
+
 #ifdef __cplusplus
 }
 #endif

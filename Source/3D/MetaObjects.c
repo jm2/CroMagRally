@@ -285,6 +285,10 @@ int	i;
 			/* INIT THE DATA */
 
 	geoObj->objectData = *data;									// copy from input data
+	// A newly created metaobject never owns live GL buffers yet.
+	geoObj->objectData.gpuVBO = 0;
+	geoObj->objectData.gpuEBO = 0;
+	geoObj->objectData.gpuContextGen = 0;
 
 
 		/* INCREASE MATERIAL REFERENCE COUNTS */
