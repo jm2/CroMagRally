@@ -134,9 +134,20 @@ static int ComputeMedianInt(const int *values, int count) {
     int clamped = targetHz > _maxScreenHz ? _maxScreenHz : targetHz;
     if (@available(iOS 15.0, *)) {
       float fps = (float)clamped;
-      link.preferredFrameRateRange = CAFrameRateRangeMake(fps, fps, fps);
+      if (_maxScreenHz % clamped == 0) {
+        // Exact divisor of the panel refresh rate (e.g. 60/40/30/120 on 120 Hz):
+        // pin directly so ProMotion paces frames evenly and saves power.
+        link.preferredFrameRateRange = CAFrameRateRangeMake(fps, fps, fps);
+      } else {
+        // Non-divisor lobby rate (e.g. 90 Hz Android peer on a 120 Hz panel):
+        // set minimum=fps so the compositor can only round up instead of dropping
+        // below the lobby clock (e.g. 80 Hz); Main.c caps to gTargetFPS.
+        float maxFps = (float)_maxScreenHz;
+        link.preferredFrameRateRange = CAFrameRateRangeMake(fps, maxFps, maxFps);
+      }
     } else {
-      link.preferredFramesPerSecond = clamped;
+      link.preferredFramesPerSecond =
+          (_maxScreenHz % clamped == 0) ? clamped : _maxScreenHz;
     }
   } else {
     if (@available(iOS 15.0, *)) {

@@ -59,6 +59,7 @@ static TouchContext gTouchLayoutLastContext = kTouchContext_Menu;
 static TouchConfig gTouchLayoutLastConfig = {0};
 static KeyState gTouchNeedStates[NUM_CONTROL_NEEDS];
 static float gTouchNeedAnalog[NUM_CONTROL_NEEDS];
+static bool gBackgroundPausePending = false;
 
 #pragma mark -
 /**********************/
@@ -218,6 +219,14 @@ void HideTouchControls(void) {
   SDL_memset(gTouchNeedAnalog, 0, sizeof(gTouchNeedAnalog));
 }
 
+Boolean ConsumePendingBackgroundPause(void) {
+  if (!gBackgroundPausePending) {
+    return false;
+  }
+  gBackgroundPausePending = false;
+  return true;
+}
+
 // Clear all input statics that outlive a session. On Android the process can be reused (main()
 // re-runs after SDL_Quit()), so these file-scope statics survive into the next session while the
 // SDL objects they name do not. Called once per session from InitInput, before any gamepad is
@@ -226,6 +235,7 @@ void ResetInputForNewSession(void) {
   SDL_memset(gGamepads, 0, sizeof(gGamepads));   // open=false, sdlGamepad=NULL for every slot
   gUserPrefersGamepad = false;
   gPlayerGamepadMappingLocked = false;
+  gBackgroundPausePending = false;
   TouchControls_Reset(&gTouchState);
   gTouchLayoutValid = false;
   SDL_memset(gTouchNeedAnalog, 0, sizeof(gTouchNeedAnalog));
@@ -251,6 +261,13 @@ static bool SDLCALL HandleAppLifecycleEvent(void* userdata, SDL_Event* event) {
       OGL_OnAppWillEnterBackground();
       SavePlayerFile();
       TouchControls_ClearFingers(&gTouchState);
+      if (gIsInGame && !gNetGameInProgress && !gIsSelfRunningDemo &&
+          !gSimulationPaused && !IsMenuOpen()) {
+        // Auto-pause local races on backgrounding so mobile players do not resume
+        // mid-crash, and so touch-only devices with Touch Overlay = Off can still
+        // reach the pause menu without needing an on-screen Pause button.
+        gBackgroundPausePending = true;
+      }
       SetNetworkPowerMode(false);
       break;
 
