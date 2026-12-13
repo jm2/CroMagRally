@@ -1080,6 +1080,10 @@ static void PlayArea(void)
 			EndNetworkGame();
 			return;
 		}
+
+		// Pin ProMotion display link to the negotiated lockstep rate for even pacing.
+		if (gTargetFPS > 0)
+			OGL_SetTargetFrameRate(gTargetFPS);
 	}
 
 
@@ -1313,6 +1317,7 @@ static void PlayArea(void)
 	}
 
 	gIsInGame = false;
+	OGL_SetTargetFrameRate(0);
 
 	const Boolean localRace = gGameMode == GAME_MODE_PRACTICE
 		|| (gGameMode == GAME_MODE_MULTIPLAYERRACE && !gNetGameInProgress);

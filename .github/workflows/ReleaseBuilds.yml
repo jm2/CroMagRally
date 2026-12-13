@@ -405,9 +405,11 @@ jobs:
       - name: Extract game version
         run: echo "GAME_VERSION=${{ needs.release_metadata.outputs.game_version }}" >> "$GITHUB_ENV"
 
-      # Single source of truth: run the same script developers use. It builds the
-      # extern/SDL3 submodule and unsigned device .app (CODE_SIGNING_ALLOWED=NO keeps a
-      # cert-less runner green), and packages the sideloadable unsigned .ipa.
+      # Single source of truth: run the same script developers use. Release builds
+      # intentionally skip actions/cache for cache/angle-ios so build_ios.sh always
+      # downloads and verifies ANGLE_IOS_SHA256 fresh against the pinned release.
+      # CODE_SIGNING_ALLOWED=NO keeps a cert-less runner green and packages the
+      # sideloadable unsigned .ipa.
       - name: Build + package unsigned iOS .ipa
         env:
           CODE_SIGNING_ALLOWED: "NO"

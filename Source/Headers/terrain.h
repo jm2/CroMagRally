@@ -170,6 +170,7 @@ void CreateSuperTileMemoryList(void);
 void DisposeSuperTileMemoryList(void);
 extern 	void DisposeTerrain(void);
 void DrawTerrain(void);
+void ReleaseUnusedSuperTiles(void);
 void KeepTerrainAliveForRender(void);
 void MarkSuperTilePlayerHere(SuperTileStatus *status, short playerNum);
 Boolean IsSuperTileUsedByPlayers(const SuperTileStatus *status, short playerToSkip);
