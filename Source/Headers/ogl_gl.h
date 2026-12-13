@@ -15,7 +15,9 @@
 
 #if CMR_GLES3
   #define CMR_USE_GL_LOADER 0
-  #if defined(__IOS__) || defined(__TVOS__)
+  #if defined(CMR_IOS_ANGLE)
+    #include <GLES3/gl3.h>
+  #elif defined(__IOS__) || defined(__TVOS__)
     #include <OpenGLES/ES3/gl.h>
   #else
     #include <GLES3/gl3.h>

@@ -107,7 +107,7 @@ PACKAGE=1 CODE_SIGNING_ALLOWED=NO ./build_ios.sh  device   # -> CroMagRally-<ver
 PACKAGE=1 CODE_SIGNING_ALLOWED=NO ./build_tvos.sh device   # -> CroMagRally-<ver>-tvos-unsigned.zip
 ```
 
-The unsigned `.ipa` / `.app` must be re-signed (AltStore / Sideloadly, or your own Apple ID in Xcode) before it will install on hardware. See [iOSBuild/README.md](iOSBuild/README.md) for the full iOS walkthrough, manual CMake steps, and troubleshooting.
+The unsigned `.ipa` / `.app` must be re-signed (AltStore / Sideloadly, or your own Apple ID in Xcode) before it will install on hardware. `build_ios.sh` fetches and SHA-256 verifies prebuilt ANGLE Metal XCFrameworks from `jm2/angle-ios` into the gitignored `cache/angle-ios/` directory (set `ANGLE_IOS_DIR` to override with a local directory); tvOS continues to use Apple's native OpenGL ES 3.0 framework. See [iOSBuild/README.md](iOSBuild/README.md) for the full iOS walkthrough, manual CMake steps, and troubleshooting.
 
 ### Android (Android SDK + NDK 29.0.14206865 required)
 

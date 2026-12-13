@@ -240,6 +240,11 @@ static void DisposeMenuNavigation(void)
 	gNav = nil;
 }
 
+bool IsMenuOpen(void)
+{
+	return gNav != nil;
+}
+
 int GetCurrentMenu(void)
 {
 	return gNav->menuID;

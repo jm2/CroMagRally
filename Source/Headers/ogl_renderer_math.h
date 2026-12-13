@@ -42,6 +42,13 @@ bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
                                const uint16_t gammaRamp5[32],
                                uint8_t *dstRGBA8);
 
+// Reconcile the panel's static maximum refresh rate, the OS-granted
+// CADisplayLink cadence, and the sustained swap cadence into the actual
+// refresh rate to advertise to netplay (e.g. 120 Hz on ProMotion, 60 Hz in
+// Low Power Mode or when presentation is capped/throttled).
+int OGL_SelectAchievedRefreshRate(int displayMaxHz, int displayLinkHz,
+                                  int measuredSwapHz);
+
 #ifdef __cplusplus
 }
 #endif

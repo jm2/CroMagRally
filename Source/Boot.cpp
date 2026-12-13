@@ -381,7 +381,16 @@ static void Boot(int argc, char **argv) {
   LoadPrefs();
   SDL_Log("Boot: Prefs loaded");
 
+  // Keep touch and mouse/pen input streams strictly separated so desktop mice,
+  // pens, trackpads, and synthetic touch-to-mouse events never spuriously
+  // activate or dismiss the touch overlay.
+  SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+  SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+
+#if !defined(CMR_IOS_ANGLE)
 retryVideo:
+#endif
   // Initialize SDL video subsystem
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     SDL_Log("Boot: SDL_Init(VIDEO) failed: %s", SDL_GetError());
@@ -390,6 +399,20 @@ retryVideo:
   SDL_Log("Boot: SDL video initialized");
 
   // Create window
+#if defined(CMR_IOS_ANGLE)
+  gCurrentAntialiasingLevel = gGamePrefs.antialiasingLevel;
+
+  SDL_Log("Boot: Creating Metal window for ANGLE (ES 3.0)...");
+  gSDLWindow = SDL_CreateWindow(GAME_FULL_NAME " " GAME_VERSION, 640, 480,
+                                SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE |
+                                    SDL_WINDOW_HIGH_PIXEL_DENSITY);
+
+  if (!gSDLWindow) {
+    SDL_Log("Boot: Window creation failed: %s", SDL_GetError());
+    throw std::runtime_error("Couldn't create SDL window.");
+  }
+  SDL_Log("Boot: Window created");
+#else
 #if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__) ||           \
     defined(CMR_USE_GLES3)
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -442,6 +465,7 @@ retryVideo:
     }
   }
   SDL_Log("Boot: Window created");
+#endif
 
   // Log Display Mode for FPS debugging
   SDL_DisplayID displayID = SDL_GetDisplayForWindow(gSDLWindow);

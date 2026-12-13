@@ -717,7 +717,9 @@ void PreloadGameArt(void)
 {
 	LoadCavemanSkins();
 	LoadSpriteGroup(SPRITE_GROUP_INFOBAR, "infobar", 0);
+#if !defined(__TVOS__)
 	LoadSpriteGroup(SPRITE_GROUP_GAMEPAD, "gamepad", 0);
+#endif
 	LoadSpriteGroup(SPRITE_GROUP_EFFECTS, "effects", 0);
 	LoadSoundBank(SOUNDBANK_MAIN);
 	LoadSoundBank(SOUNDBANK_ANNOUNCER);
