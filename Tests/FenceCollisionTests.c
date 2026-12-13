@@ -24,7 +24,7 @@ void DoFatalAlert(const char* format, ...) { (void)format; abort(); }
 float GetTerrainY(float x, float z) { (void)x; (void)z; return 0; }
 ObjNode* MakeNewObject(NewObjectDefinitionType* def) { (void)def; abort(); }
 void MO_DisposeObjectReference(MetaObjectPtr obj) { (void)obj; }
-void MO_DrawGeometry_VertexArray(const MOVertexArrayData* data) { (void)data; abort(); }
+void MO_DrawGeometry_VertexArray(MOVertexArrayData* data) { (void)data; abort(); }
 MOMaterialObject* MO_GetTextureFromFile(const char* path, int destPixelFormat) { (void)path; (void)destPixelFormat; abort(); }
 Boolean IsPointInTriangle(float pt_x, float pt_y, float x0, float y0, float x1, float y1, float x2, float y2)
 {

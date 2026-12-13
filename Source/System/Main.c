@@ -163,7 +163,10 @@ OSErr		iErr;
 
 	SetDefaultPhysics();								// set all physics to defaults
 	
-	InitLocalRNG();										// seed local visual RNG
+	if (gCommandLine.hasSmokeSeed)
+		InitLocalRNGWithSeed(gCommandLine.smokeSeed);		// smoke: deterministic visual RNG
+	else
+		InitLocalRNG();										// seed local visual RNG
 }
 
 

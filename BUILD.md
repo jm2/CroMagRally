@@ -22,7 +22,7 @@ If you already cloned without `--recurse-submodules`, populate the pinned source
 git submodule update --init --recursive
 ```
 
-The repository pins SDL3 and Pomme as submodules. All platforms share the shader-based OpenGL ES 3.0 / Desktop Core OpenGL 3.3+ renderer. The default build compiles the pinned `extern/SDL3` checkout on every platform, so it does not silently select a different system SDL release. When updating a gitlink, review the dependency's license files and keep `THIRD-PARTY-LICENSES.md` in sync.
+The repository pins SDL3 and Pomme as submodules. All platforms share the shader-based OpenGL ES 3.0 / Desktop Core OpenGL 3.3+ renderer (Windows/Linux require OpenGL 3.3 Core, macOS requires OpenGL 4.1 Core, and mobile targets require OpenGL ES 3.0). The default build compiles the pinned `extern/SDL3` checkout on every platform, so it does not silently select a different system SDL release. When updating a gitlink, review the dependency's license files and keep `THIRD-PARTY-LICENSES.md` in sync.
 
 If you want to build the game **manually** instead, the rest of this document describes how to do just that on each of the big 3 desktop operating systems.
 

@@ -350,11 +350,15 @@ void OGL_Matrix_Translate(float x, float y, float z);
 void OGL_Matrix_Scale(float x, float y, float z);
 void OGL_Matrix_RotateZ(float degrees);
 
+struct MOVertexArrayData;
+
 void OGL_DrawVertexArray(const OGLPoint3D *points, const OGLVector3D *normals,
                          const OGLTextureCoord *uvs,
                          const OGLColorRGBA *colorsFloat,
                          const OGLColorRGBA_Byte *colorsByte, int numPoints,
                          const GLuint *indices, int numIndices);
+void OGL_DrawStaticVertexArray(struct MOVertexArrayData *data);
+void OGL_DisposeStaticVertexArray(struct MOVertexArrayData *data);
 void OGL_DrawQuads(const OGLImmediateVertex *verts, int numQuads,
                    Boolean useVertexColor);
 void OGL_DrawLines(const OGLImmediateVertex *verts, int numVerts, GLenum mode,
