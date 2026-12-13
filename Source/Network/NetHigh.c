@@ -192,7 +192,6 @@ static Boolean AreAllPlayersSynced(void)
 #define JITTER_WINDOW		SIM_TICKS_FROM_60HZ(128)	// inter-arrival samples kept for the depth controller (~2s)
 #define GRACE_RETRIES		2					// bounded re-poll attempts (~1ms each) before substituting
 #define GRACE_MIN_INTERVAL	(1.0 / 60.0)		// ...at most once per 60 Hz frame however many ticks a frame runs
-#define SUB_DECAY_AFTER		SIM_TICKS_FROM_60HZ(30)		// consecutive substituted ticks before neutral decay (~0.5s)
 #define MAX_SAMPLE_BURST	SIM_TICKS_FROM_60HZ(3)		// wall-clock sampler max packets emitted per call
 #define DEPTH_DECAY_SECONDS	(2.0f * 60.0f / SIM_TICK_HZ)	// one tick less depth per this, as one 60 Hz frame per 2s
 
@@ -207,7 +206,8 @@ static PacketQueue sHostInputQueues[MAX_PLAYERS];
 // Last REAL input applied per client: edge-derivation baseline + ack source. NOT decayed.
 typedef struct {
 	uint32_t	controlBits;		// last REAL bits (edge baseline; never touched by decay)
-	OGLVector2D	analogSteering;		// last REAL analog (held while substituting)
+	OGLVector2D	analogSteering;		// last REAL analog
+	OGLVector2D	coastSteering;		// analog applied while substituting: the last real one, held, then decaying (NetSub_CoastSteering)
 	uint8_t		pauseState;			// last REAL pause (HELD on substitute -> never spurious unpause)
 	uint32_t	lastAppliedSeq;		// == ackInputSeq broadcast; stale rule: seq <= this -> discard
 	Boolean		valid;				// false until first real input applied this race
@@ -1886,6 +1886,23 @@ HostConsumeResult Client_ConsumeHostPacketFromRing(void)
 }
 
 //
+// Apply the non-control host messages at the head of the ring, up to the next control packet.
+// Nothing is applied out of stream order: every control packet before them has been applied,
+// and none after. The playout only plans control packets, so without this a frame with no
+// tick due (or a host that sends no control packet for a while) would leave them queued, and
+// a ring full of them would stop the pump (and so the next control packet) for good.
+//
+void Client_ApplyLeadingHostMessages(void)
+{
+	while (gIsNetworkClient && gNetGameInProgress && !IsGameSimulationComplete()	// as the catch-up loop: nothing after the end
+		&& sClientHostRing.head != sClientHostRing.tail
+		&& sClientHostRing.slots[sClientHostRing.head].kind == kRingEntry_Other)
+	{
+		Client_ConsumeHostPacketFromRing();				// dispatches it (reported as Dup: no sim step)
+	}
+}
+
+//
 // How many host control packets (race ticks) are waiting in the ring.
 //
 int Client_GetBufferedHostFrames(void)
@@ -2061,6 +2078,7 @@ static void Host_CommitApplied(int i, const NetClientControlInfoMessageType* m)
 	HostClientInputState* S = &sLastApplied[i];
 	S->controlBits		= m->controlBits;
 	S->analogSteering	= m->analogSteering;
+	S->coastSteering	= m->analogSteering;
 	S->pauseState		= m->pauseState;
 	S->lastAppliedSeq	= m->inputSeq;
 	S->valid			= true;
@@ -2188,21 +2206,18 @@ void Host_ConsumeClientInputs(void)
 
 			gPlayerInfo[i].controlBits		= S->valid ? S->controlBits : 0;
 			gPlayerInfo[i].controlBits_New	= 0;								// no new edges while silent
-			gPlayerInfo[i].analogSteering	= S->valid ? S->analogSteering : (OGLVector2D){0,0};
 			gPlayerInfo[i].net.pauseState	= S->valid ? S->pauseState : 0;		// HELD: a radio blip never spuriously unpauses
 
 			if (S->subStreak < 0xFFFF)
 				S->subStreak++;
 
-			if (S->subStreak > SUB_DECAY_AFTER)
-			{
-				// Graceful coast: decay the APPLIED bits/analog ONLY. Leave S->controlBits (the
-				// edge baseline) intact so a still-held button does not re-fire as a NEW edge on
-				// recovery (which would double-fire e.g. a weapon throw).
-				gPlayerInfo[i].analogSteering.x *= NET_SUB_ANALOG_DECAY_PER_TICK;
-				gPlayerInfo[i].analogSteering.y *= NET_SUB_ANALOG_DECAY_PER_TICK;
+			// Graceful coast: decay the APPLIED bits/analog ONLY. Leave S->controlBits (the
+			// edge baseline) intact so a still-held button does not re-fire as a NEW edge on
+			// recovery (which would double-fire e.g. a weapon throw). The steering decays in
+			// S->coastSteering, from one substituted tick to the next, toward 0.
+			if (NetSub_CoastSteering(&S->coastSteering, S->subStreak))
 				gPlayerInfo[i].controlBits &= ~kMovementBits;
-			}
+			gPlayerInfo[i].analogSteering	= S->valid ? S->coastSteering : (OGLVector2D){0,0};
 
 			sInputFlags[i] |= INPUT_FLAG_SUBSTITUTED;
 			if (sDepth[i].targetDepth < NET_MAX_INPUT_DEPTH)

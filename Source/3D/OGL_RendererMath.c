@@ -128,6 +128,8 @@ static bool AllFinite(const float *v, int n) {
 
 static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
 
+static bool IsFinitePositive(float v) { return v > 0.0f && isfinite(v); }
+
 static bool MovedTooFar(float dx, float dy, float dz, float maxDist) {
   float distSq = dx * dx + dy * dy + dz * dz;
   return !(distSq <= maxDist * maxDist); // also true if NaN
@@ -164,8 +166,10 @@ bool OGL_InterpolateTransform(const OGLMatrix4x4 *prev, const OGLMatrix4x4 *cur,
     float lenCur = sqrtf(ca[0] * ca[0] + ca[1] * ca[1] + ca[2] * ca[2]);
     float dot = pa[0] * ca[0] + pa[1] * ca[1] + pa[2] * ca[2];
 
-    if (lenPrev <= 0.0f || lenCur <= 0.0f ||
-        dot < 0.70710678f * lenPrev * lenCur) { // turned > 45 degrees: snap
+    // Turned > 45 degrees: snap. Huge finite axes can overflow a length to +inf (and
+    // the dot to NaN), so the lengths must be finite and positive, and a NaN dot fails.
+    if (!IsFinitePositive(lenPrev) || !IsFinitePositive(lenCur) ||
+        !(dot >= 0.70710678f * lenPrev * lenCur)) {
       *out = *cur;
       return false;
     }
@@ -219,6 +223,36 @@ bool OGL_InterpolateCameraPlacement(const OGLCameraPlacement *prev,
   if (!AllFinite(pv, 9) || !AllFinite(cv, 9) ||
       MovedTooFar(cv[0] - pv[0], cv[1] - pv[1], cv[2] - pv[2], maxTranslation) ||
       MovedTooFar(cv[3] - pv[3], cv[4] - pv[4], cv[5] - pv[5], maxTranslation)) {
+    *out = *cur;
+    return false;
+  }
+
+  /* SNAP IF THE LOOK DIRECTION TURNED MORE THAN 45 DEGREES */
+  //
+  // The first-person camera looks at a point 1 unit ahead, so rear view flips the point of
+  // interest by ~2 units, well inside maxTranslation; lerped, it would pass through the eye.
+
+  float pdx = pv[3] - pv[0], pdy = pv[4] - pv[1], pdz = pv[5] - pv[2];
+  float cdx = cv[3] - cv[0], cdy = cv[4] - cv[1], cdz = cv[5] - cv[2];
+  float lookPrev = sqrtf(pdx * pdx + pdy * pdy + pdz * pdz);
+  float lookCur = sqrtf(cdx * cdx + cdy * cdy + cdz * cdz);
+  if (!IsFinitePositive(lookPrev) || !IsFinitePositive(lookCur)) {
+    *out = *cur;
+    return false;
+  }
+  float lookDot = (pdx / lookPrev) * (cdx / lookCur) +
+                  (pdy / lookPrev) * (cdy / lookCur) +
+                  (pdz / lookPrev) * (cdz / lookCur);
+  if (!(lookDot >= 0.70710678f)) {
+    *out = *cur;
+    return false;
+  }
+
+  // ...and if the blended look vector (the lerp of the two) collapses anyway.
+  float bdx = Lerp(pdx, cdx, alpha), bdy = Lerp(pdy, cdy, alpha),
+        bdz = Lerp(pdz, cdz, alpha);
+  float lookBlend = sqrtf(bdx * bdx + bdy * bdy + bdz * bdz);
+  if (!(lookBlend >= 0.5f * fminf(lookPrev, lookCur))) {
     *out = *cur;
     return false;
   }

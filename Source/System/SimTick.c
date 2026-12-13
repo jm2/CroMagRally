@@ -69,6 +69,9 @@ void ClientPlayout_Reset(ClientPlayout *playout)
 	playout->lowWater = INT_MAX;
 	playout->windowTicks = 0;
 	playout->trimOwed = 0;
+	playout->ticksDue = 0;
+	playout->holding = false;
+	playout->resuming = false;
 }
 
 
@@ -80,6 +83,13 @@ int ClientPlayout_Plan(ClientPlayout *playout, int ticksDue, int buffered, int m
 		buffered = 0;
 	if (maxSteps < 0)
 		maxSteps = 0;
+
+			/* A HOLD ENDS AS SOON AS A FRAME IS THERE, NOT AT THE CLOCK'S NEXT TICK */
+
+	playout->resuming = playout->holding && ticksDue == 0 && buffered > 0;
+	if (playout->resuming)
+		ticksDue = 1;
+	playout->ticksDue = ticksDue;
 
 			/* PLAY WHAT THE CLOCK SAYS IS DUE, OR HOLD IF NOTHING IS BUFFERED */
 
@@ -123,4 +133,22 @@ int ClientPlayout_Plan(ClientPlayout *playout, int ticksDue, int buffered, int m
 	}
 
 	return steps;
+}
+
+
+float ClientPlayout_Applied(ClientPlayout *playout, SimClock *clock, double tickSeconds, int applied)
+{
+	if (applied > 0)
+	{
+		if (playout->resuming)
+			clock->owed = 0.0;								// the frame just applied starts its tick now
+		playout->holding = false;
+	}
+	else if (playout->ticksDue > 0)							// wanted a frame, had none (or only duplicates)
+	{
+		playout->holding = true;
+	}
+	playout->resuming = false;
+
+	return playout->holding ? 1.0f : SimClock_Alpha(clock, tickSeconds);
 }

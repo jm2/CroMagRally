@@ -57,7 +57,9 @@ float	SimClock_Alpha(const SimClock *clock, double tickSeconds);
 		// wall clock says are due, holds when none is buffered, and plays off buffered
 		// frames it does not need: quickly past CLIENT_PLAYOUT_MAX_BACKLOG (a stall just
 		// ended), and one extra frame per frame while the backlog stayed above
-		// CLIENT_PLAYOUT_TARGET for a whole window (latency the jitter didn't use).
+		// CLIENT_PLAYOUT_TARGET for a whole window (latency the jitter didn't use). A hold
+		// ends on the first rendered frame that has a host frame, even between the clock's
+		// ticks (a display faster than the tick), rather than on the clock's next tick.
 		//
 
 #define	CLIENT_PLAYOUT_TARGET			2								// host frames kept in hand against jitter
@@ -69,9 +71,18 @@ typedef struct
 	int		lowWater;				// fewest frames left buffered after playout during this window
 	int		windowTicks;			// ticks due during this window
 	int		trimOwed;				// surplus frames still to play off
+	int		ticksDue;				// ticks the last plan was for (a resumed hold counts one)
+	bool	holding;				// the clock wanted a frame that wasn't there: the latest tick is drawn as is
+	bool	resuming;				// the last plan ends a hold between the clock's ticks
 } ClientPlayout;
 
 void	ClientPlayout_Reset(ClientPlayout *playout);
 
 // How many buffered host frames to apply this render frame.
 int		ClientPlayout_Plan(ClientPlayout *playout, int ticksDue, int buffered, int maxSteps);
+
+// After applying `applied` of the planned frames: updates the hold and returns the render
+// interpolation factor, 1 (the latest tick, no blending) while holding. A hold that ended
+// between the clock's ticks rephases the clock so the frame just applied starts its tick
+// now, and alpha restarts from 0.
+float	ClientPlayout_Applied(ClientPlayout *playout, SimClock *clock, double tickSeconds, int applied);

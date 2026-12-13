@@ -14,7 +14,7 @@ float gTrackCompletedCoolDownTimer, gFramesPerSecondFrac;
 uint32_t gSimulationFrame;
 static Boolean paused, leaveEvent, finishDuringStep;
 static int moves, pausedMoves, terrainUpdates, events, banners, snapshots, lights;
-static int retained, packet, available, consumed;
+static int retained, packet, available, consumed, leading;
 static const float dt[] = {0.125f, 0.25f, 0.5f, 0.25f, 0.125f, 0.25f, 1, 1};
 static const Boolean pause[] = {false, false, true, true, false, false, false, false};
 
@@ -30,6 +30,7 @@ HostConsumeResult Client_ConsumeHostPacketFromRing(void)
 }
 void KeepTerrainAliveForRender(void) { retained++; }
 int Client_GetBufferedHostFrames(void) { return available - packet; }
+void Client_ApplyLeadingHostMessages(void) { leading++; }
 void InterpolationSnapshotTick(void) { snapshots++; }
 void UpdateStartingLight(void) { CHECK(!gSimulationPaused); lights++; }
 
@@ -56,7 +57,7 @@ static void Reset(void)
 	gSimulationFrame = 0;
 	gTrackCompletedCoolDownTimer = 0;
 	moves = pausedMoves = terrainUpdates = events = banners = snapshots = lights = 0;
-	retained = packet = available = consumed = 0;
+	retained = packet = available = consumed = leading = 0;
 	gIsNetworkClient = gNetGameInProgress = true;
 	gClientCatchUpMax = 3;
 }
@@ -131,6 +132,20 @@ int main(void)
 	CHECK(AdvanceClientSimulation(false, gClientCatchUpMax) == 1);
 	CHECK(gGameOver && moves == 0 && terrainUpdates == 0 && retained == 1);
 	CHECK(packet == 1);  // departure must also leave later packets queued
+
+	// Host messages queued ahead of the next host tick are applied every frame, even one
+	// with no tick planned, but never after the race is complete.
+	Reset();
+	RaceClock_Reset();
+	float alpha = -1.0f;
+	CHECK(AdvanceClientSimulationOnClock(true, 0, &alpha) == 0);
+	CHECK(leading == 1 && consumed == 0 && retained == 1 && alpha == 1.0f);
+	available = 1;
+	CHECK(AdvanceClientSimulationOnClock(true, 1, &alpha) == 1);  // the held tick plays at once
+	CHECK(leading == 2 && packet == 1 && alpha < 1.0f);
+	gGameOver = true;
+	CHECK(AdvanceClientSimulationOnClock(true, 1, &alpha) == 0);
+	CHECK(leading == 2);
 	puts("Simulation completion tests passed");
 	return 0;
 }

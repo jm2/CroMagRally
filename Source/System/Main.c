@@ -1194,7 +1194,9 @@ static void PlayArea(void)
 		ReadKeyboard();
 		GetLocalKeyState();
 		Boolean bgPause = ConsumePendingBackgroundPause();		// local races only: the app went to the background
-		schedulePause = bgPause || GetNewNeedStateAnyP(kNeed_UIPause);
+		schedulePause = bgPause									// this frame's pause request: it goes out with the host's
+			|| GetNewNeedStateAnyP(kNeed_UIPause)				// next tick or the client's input packets, then opens the
+			|| IsCmdQPressed();									// pause menu below (in a race, Cmd+Q pauses rather than quits)
 		if (bgPause && !gNetGameInProgress)
 			RaceClock_Reset();									// don't catch up the suspended time: step once, then pause
 
@@ -1258,6 +1260,8 @@ static void PlayArea(void)
 				// broadcast — all before simulation.
 				Net_Pump();
 				Host_ConsumeClientInputs();
+				if (!gIsNetworkHost || !gNetGameInProgress)		// the pump (a departure, a send failure) ended the session
+					break;
 				ApplyLocalInputEdgesForTick();
 				HostSend_ControlInfoToClients();
 
@@ -1324,15 +1328,6 @@ static void PlayArea(void)
 			/* MISC STUFF */
 			/**************/
 
-			/* SEE IF PAUSED */
-
-		if (!gIsSelfRunningDemo && (GetNewNeedStateAnyP(kNeed_UIPause) || IsCmdQPressed()))
-		{
-			DoPaused();
-			schedulePause = false; // Prevent second pause invocation later in this frame
-			ResumeRaceClockAfterPause();
-		}
-
 			/* CHECK CHEATS */
 
 		if (!gNetGameInProgress)
@@ -1377,6 +1372,14 @@ static void PlayArea(void)
 
 	gIsInGame = false;
 	OGL_SetTargetFrameRate(0);
+
+			// What comes next (TallyTokens, the scoreboards) steps at the rendered frame rate, not
+			// the race tick's; and no press read during the race (say a camera-mode press on its
+			// last tick, which TallyTokens' UpdateCameras would see every frame) carries over.
+
+	gFramesPerSecond = gRenderFramesPerSecond;
+	gFramesPerSecondFrac = 1.0f / gRenderFramesPerSecond;
+	DiscardLocalInputPresses();
 
 	const Boolean localRace = gGameMode == GAME_MODE_PRACTICE
 		|| (gGameMode == GAME_MODE_MULTIPLAYERRACE && !gNetGameInProgress);

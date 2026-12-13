@@ -126,6 +126,8 @@ void GetLocalKeyState(void);
 void ApplyLocalInputEdgesForTick(void);
 Boolean GetLocalTickPress(short player, uint32_t control);
 void TakeLocalUplinkInput(short playerNum, uint32_t *controlBits, OGLVector2D *analogSteering);
+void SetLocalUplinkNeutral(Boolean neutral);
+void DiscardLocalInputPresses(void);
 
 Boolean GetControlState(short player, uint32_t control);
 Boolean GetControlStateNew(short player, uint32_t control);

@@ -103,7 +103,6 @@ int AdvanceClientSimulation(Boolean showPauseScreen, int maxSteps)
 
 static SimClock			gRaceClock;
 static ClientPlayout	gClientPlayout;
-static Boolean			gClientHolding = false;		// the clock wanted a tick but no host packet was there
 
 static double ReadRaceClockSeconds(void)
 {
@@ -115,7 +114,6 @@ void RaceClock_Reset(void)
 {
 	SimClock_Reset(&gRaceClock, ReadRaceClockSeconds(), SIM_TICK_SECONDS);
 	ClientPlayout_Reset(&gClientPlayout);
-	gClientHolding = false;
 }
 
 int RaceClock_TicksDue(void)
@@ -135,15 +133,19 @@ float RaceClock_Alpha(void)
 int AdvanceClientSimulationOnClock(Boolean showPauseScreen, int maxSteps, float *outAlpha)
 {
 	int due = RaceClock_TicksDue();
+
+			// Host messages queued ahead of the next host tick come before it in the stream
+			// whether or not a tick is due, so apply them now: a host that sends only those for
+			// a while must not fill the ring with them and stall it.
+
+	if (gIsNetworkClient && gNetGameInProgress && !IsGameSimulationComplete())
+		Client_ApplyLeadingHostMessages();
+
 	int plan = ClientPlayout_Plan(&gClientPlayout, due, Client_GetBufferedHostFrames(), maxSteps);
 	int applied = AdvanceClientSimulation(showPauseScreen, plan);
-
-	if (applied > 0)
-		gClientHolding = false;
-	else if (due > 0)
-		gClientHolding = true;
+	float alpha = ClientPlayout_Applied(&gClientPlayout, &gRaceClock, SIM_TICK_SECONDS, applied);
 
 	if (outAlpha)
-		*outAlpha = gClientHolding ? 1.0f : RaceClock_Alpha();
+		*outAlpha = alpha;
 	return applied;
 }

@@ -43,8 +43,10 @@ bool OGL_InterpolateTransform(const OGLMatrix4x4 *prev, const OGLMatrix4x4 *cur,
 
 // The same for a camera: location and point of interest are lerped, the up vector is
 // lerped and renormalised. Snaps to *cur (returning false) if the location or point of
-// interest moved more than maxTranslation (camera mode change, rear view), or if
-// anything isn't finite.
+// interest moved more than maxTranslation (camera mode change, rear view), if the look
+// direction (point of interest - location) turned more than 45 degrees (rear view in the
+// first-person camera, whose point of interest is 1 unit ahead) or the blended one
+// collapses, or if anything isn't finite.
 bool OGL_InterpolateCameraPlacement(const OGLCameraPlacement *prev,
                                     const OGLCameraPlacement *cur, float alpha,
                                     float maxTranslation,

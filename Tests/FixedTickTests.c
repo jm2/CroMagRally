@@ -153,6 +153,21 @@ static void TestEdgeLatch(void)
 	// A press made again before a tick took the first merges with it, as it always did
 	// within one frame; every press is otherwise delivered exactly once.
 	CHECK(delivered <= presses && delivered >= presses * 9 / 10);
+
+			// Leaving the pause menu (DiscardLocalInputPresses after GetLocalKeyState): a
+			// press latched before the pause, and the menu's confirm still held on the way
+			// out, never reach the race; the key stays held, and a new press counts again.
+
+	InputEdgeLatch_Reset(&latch);
+	InputEdgeLatch_Sample(&latch, B);			// pressed on the frame that paused
+	InputEdgeLatch_Sample(&latch, A);			// the menu's last frame: confirm (A) down, B up
+	InputEdgeLatch_Take(&latch);				// discarded
+	InputEdgeLatch_Sample(&latch, A);			// first race frame: A still held
+	CHECK(InputEdgeLatch_Take(&latch) == 0);
+	CHECK(latch.level == A);
+	InputEdgeLatch_Sample(&latch, 0);
+	InputEdgeLatch_Sample(&latch, A);
+	CHECK(InputEdgeLatch_Take(&latch) == A);
 }
 
 
@@ -237,6 +252,98 @@ static void TestClientPlayout(void)
 	CHECK(ClientPlayout_Plan(&playout, 0, CLIENT_PLAYOUT_MAX_BACKLOG + 10, SIM_MAX_TICKS_PER_FRAME) == 0);
 }
 
+// A 240 Hz client (two frames a tick) whose host packet comes late: the frame it arrives
+// on ends the hold at once, between the clock's ticks, and drawing goes on smoothly from
+// the tick it held on, with the clock rephased to the packet.
+static void TestClientHoldResume(void)
+{
+	const double frame = SIM_TICK_SECONDS / 2;
+	SimClock clock;
+	ClientPlayout playout;
+	double now = 50.0;
+	int buffered = 1, steps;
+	float alpha;
+
+	SimClock_Reset(&clock, now, SIM_TICK_SECONDS);
+	ClientPlayout_Reset(&playout);
+
+			// Racing along: tick N is played.
+
+	steps = ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), buffered, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(steps == 1);
+	buffered -= steps;
+	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	CHECK(alpha == 0.0f && !playout.holding);
+
+	now += frame;												// between ticks: draws halfway to N
+	steps = ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), buffered, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(steps == 0);
+	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	CHECK(fabsf(alpha - 0.5f) < 1e-3f);
+
+			// Frame 0: tick N+1 is due, its packet isn't there: hold, drawing tick N as is.
+
+	now += frame;
+	int due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(due == 1);
+	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(steps == 0);
+	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	CHECK(alpha == 1.0f && playout.holding);
+
+			// Frame 1: nothing due by the clock, but the packet has arrived: play it now
+			// (not a frame later), drawing from tick N with the clock rephased to it.
+
+	now += frame;
+	buffered++;
+	due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(due == 0);
+	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(steps == 1);
+	buffered -= steps;
+	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	CHECK(alpha == 0.0f && !playout.holding);
+
+			// Frame 2: halfway to N+1, a whole frame on, not frozen at N.
+
+	now += frame;
+	buffered++;													// N+2 arrives on time
+	due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(due == 0);
+	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(steps == 0);
+	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	CHECK(fabsf(alpha - 0.5f) < 1e-3f);
+
+			// Frame 3: the rephased clock's next tick plays N+2.
+
+	now += frame;
+	due = SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(due == 1);
+	steps = ClientPlayout_Plan(&playout, due, buffered, SIM_MAX_TICKS_PER_FRAME);
+	CHECK(steps == 1);
+	buffered -= steps;
+	alpha = ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, steps);
+	CHECK(alpha < 1e-3f && buffered == 0);
+
+			// A hold with nothing buffered stays a hold (alpha 1) on the frames between ticks,
+			// and with no room to step (maxSteps 0) a buffered packet doesn't end it.
+
+	now += frame;
+	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) < 1.0f);
+	now += frame;
+	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) == 1.0f);
+	now += frame;
+	CHECK(ClientPlayout_Plan(&playout, SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME), 0, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) == 1.0f);
+	CHECK(ClientPlayout_Plan(&playout, 0, 1, 0) == 0);
+	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 0) == 1.0f);
+	CHECK(ClientPlayout_Plan(&playout, 0, 1, SIM_MAX_TICKS_PER_FRAME) == 1);
+	CHECK(ClientPlayout_Applied(&playout, &clock, SIM_TICK_SECONDS, 1) == 0.0f);
+}
+
 
 /************************* RESCALED CONSTANTS *****************************/
 
@@ -253,9 +360,42 @@ static void TestRescaledConstants(void)
 	CHECK(fabs(pow(NET_SUB_ANALOG_DECAY_PER_TICK, SIM_TICK_HZ) - pow(0.9, 60)) < 1e-5);
 
 	CHECK(SIM_TICKS_FROM_60HZ(60) == SIM_TICK_HZ);
+	CHECK(NET_SUB_DECAY_AFTER == SIM_TICKS_FROM_60HZ(30));
 	CHECK(NET_MAX_INPUT_DEPTH == SIM_TICKS_FROM_60HZ(8));
 	CHECK(NET_MAX_EVENT_LEAD > NET_MAX_INPUT_DEPTH);
 	CHECK(NET_INPUT_QUEUE_SIZE >= SIM_TICK_HZ * 2);			// a couple of seconds of input
+}
+
+
+/************************* SUBSTITUTED STEERING *****************************/
+
+// A silent client's car holds its last real steering for NET_SUB_DECAY_AFTER substituted
+// ticks, then coasts: the steering decays toward 0 from tick to tick (it used to restart
+// from the real steering every tick, so it stayed at 0.95 of it for good).
+static void TestCoastSteering(void)
+{
+	const OGLVector2D real = {0.8f, -0.5f};
+	OGLVector2D coast = real;
+
+	for (int streak = 1; streak <= NET_SUB_DECAY_AFTER; streak++)
+	{
+		CHECK(!NetSub_CoastSteering(&coast, streak));
+		CHECK(coast.x == real.x && coast.y == real.y);
+	}
+
+	float expected = 1.0f;
+	for (int streak = NET_SUB_DECAY_AFTER + 1; streak <= NET_SUB_DECAY_AFTER + SIM_TICK_HZ; streak++)
+	{
+		CHECK(NetSub_CoastSteering(&coast, streak));
+		expected *= NET_SUB_ANALOG_DECAY_PER_TICK;
+		CHECK(fabsf(coast.x - real.x * expected) < 1e-6f);
+		CHECK(fabsf(coast.y - real.y * expected) < 1e-6f);
+	}
+
+			// A second of coasting decays it as 60 Hz frames of 0.9 each did: nearly straight.
+
+	CHECK(fabs(coast.x - real.x * pow(0.9, 60)) < 1e-5);
+	CHECK(fabsf(coast.x) < 0.01f * fabsf(real.x));
 }
 
 
@@ -264,7 +404,9 @@ int main(void)
 	TestAccumulator();
 	TestEdgeLatch();
 	TestClientPlayout();
+	TestClientHoldResume();
 	TestRescaledConstants();
+	TestCoastSteering();
 	puts("Fixed tick tests passed");
 	return 0;
 }

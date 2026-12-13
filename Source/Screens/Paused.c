@@ -14,6 +14,7 @@
 #include "menu.h"
 #include "network.h"
 #include "miscscreens.h"
+#include "interpolation.h"
 
 /****************************/
 /*    PROTOTYPES            */
@@ -180,8 +181,7 @@ static void UpdatePausedMenuCallback(void)
 		if (gIsNetworkClient && gNetGameInProgress && !IsGameSimulationComplete())
 		{
 			Boolean schedulePause = true;
-			GetLocalKeyState();						// the menu loop has already read the keyboard this frame
-			SampleAndSendLocalInput(&schedulePause);
+			SampleAndSendLocalInput(&schedulePause);	// neutral controls while the menu is up (SetLocalUplinkNeutral)
 			Net_Pump();								// flush the just-enqueued input packets
 		}
 
@@ -217,8 +217,11 @@ static void UpdatePausedMenuCallback(void)
 		NetCheck_ConnectionTimeouts();					// CMR7 Stage 4: per-client badge/drop policy (schedules frame-aligned become-bot)
 
 		int ticks = RaceClock_TicksDue();
+		Boolean ranTick = false;
 		for (int t = 0; t < ticks && gIsNetworkHost && gNetGameInProgress && !gGameOver; t++)
 		{
+			InterpolationSnapshotTick();				// frozen ticks: nothing blends back toward a pre-pause tick on resume
+
 			Net_Pump();
 			Host_ConsumeClientInputs();
 			ApplyLocalInputEdgesForTick();				// nothing read while paused: no stale press goes out
@@ -229,8 +232,9 @@ static void UpdatePausedMenuCallback(void)
 			ApplyPendingFrameEvents();					// become-bot at the right frame
 			MoveObjects();
 			DoPlayerTerrainUpdate();					// need to call this to keep supertiles active
+			ranTick = true;
 		}
-		if (ticks == 0)
+		if (!ranTick)									// no tick due, or the pump above ended the session
 			KeepTerrainAliveForRender();
 
 		gFramesPerSecond = menuFPS;
@@ -263,6 +267,7 @@ void DoPaused(void)
 
 	gSimulationPaused = true;
 	gHideInfobar = true;
+	SetLocalUplinkNeutral(true);					// a LAN client's packets keep its pause request but carry no controls
 
 				/*************/
 				/* MAIN LOOP */
@@ -272,6 +277,10 @@ void DoPaused(void)
 	ReadKeyboard();
 
 	int outcome = StartMenu(gPauseMenuTree, &style, UpdatePausedMenuCallback, DrawTerrain);
+
+	SetLocalUplinkNeutral(false);
+	GetLocalKeyState();								// what is held now is held, not newly pressed, when the race resumes...
+	DiscardLocalInputPresses();						// ...and nothing pressed in the menu reaches the race
 
 	// In net games, we let PlayArea get us out of gSimulationPaused.
 	if (!gNetGameInProgress)

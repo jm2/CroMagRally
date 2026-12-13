@@ -106,6 +106,21 @@ _Static_assert(NET_MAX_INPUT_DEPTH <= 255, "target depth must fit its uint8_t wi
 #define NET_SUB_ANALOG_DECAY_PER_TICK	0.94868330f		// 0.9^(60/120): host's coasting decay of a silent client's steering
 _Static_assert(SIM_TICK_HZ == 120, "recompute NET_SYNC_PULL_PER_TICK and NET_SUB_ANALOG_DECAY_PER_TICK for this tick rate");
 
+#define NET_SUB_DECAY_AFTER		SIM_TICKS_FROM_60HZ(30)		// consecutive substituted ticks before a silent client's car coasts (~0.5s)
+
+// Host, on each tick a silent client's input is substituted (subStreak: how many in a row,
+// this one included). *coast starts as its last real steering and is carried from tick to
+// tick: held for NET_SUB_DECAY_AFTER ticks, then decaying toward 0, compounding. Returns
+// true once the car coasts (its pedals are released too).
+static inline bool NetSub_CoastSteering(OGLVector2D *coast, int subStreak)
+{
+	if (subStreak <= NET_SUB_DECAY_AFTER)
+		return false;
+	coast->x *= NET_SUB_ANALOG_DECAY_PER_TICK;
+	coast->y *= NET_SUB_ANALOG_DECAY_PER_TICK;
+	return true;
+}
+
 
 		/* HOST CONTROL INFO MESSAGE (CMR7) */
 
@@ -186,6 +201,7 @@ void ClientSend_ControlInfoToHost(void);
 void Client_PumpHostPackets(void);				// CMR7 Stage 3: non-blocking drain of host control packets into the client ring
 HostConsumeResult Client_ConsumeHostPacketFromRing(void);	// CMR7 Stage 3: pop one + apply via the verbatim handler
 int Client_GetBufferedHostFrames(void);			// host control packets (race ticks) waiting in the client ring
+void Client_ApplyLeadingHostMessages(void);		// apply the non-control host messages ahead of the next control packet
 Boolean Client_IsHoldBadgeVisible(void);		// CMR7 Stage 3: subtle net badge after ~250ms of host-packet absence
 Boolean Net_IsConnectionBadgeVisible(void);		// true when the in-game HUD should show a "connection degraded" hint (host or client)
 void ResetClientHostRing(void);					// CMR7 Stage 3: clear the client host-packet ring between net games

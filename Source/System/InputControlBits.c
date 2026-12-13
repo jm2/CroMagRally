@@ -39,6 +39,7 @@ static InputEdgeLatch	gLocalInputEdges[MAX_PLAYERS];
 static uint32_t			gLocalTickEdges[MAX_PLAYERS];		// what this tick was handed, whatever the AI does to controlBits_New
 static OGLVector2D		gLocalAnalogSteering[MAX_PLAYERS];	// as read, whatever a host packet since wrote into gPlayerInfo
 static uint32_t			gLocalInputSlots;					// bit n: slot n was read from this machine's controls
+static Boolean			gLocalUplinkNeutral;				// LAN client's pause menu is open: uplink packets carry no controls
 
 
 /************************* INIT INPUT *********************************/
@@ -91,6 +92,7 @@ int	i;
 		gLocalAnalogSteering[i] = (OGLVector2D) {0, 0};
 	}
 	gLocalInputSlots = 0;
+	gLocalUplinkNeutral = false;
 }
 
 
@@ -212,8 +214,45 @@ Boolean GetLocalTickPress(short player, uint32_t control)
 
 void TakeLocalUplinkInput(short playerNum, uint32_t *controlBits, OGLVector2D *analogSteering)
 {
+	if (gLocalUplinkNeutral)										// pause menu: the car gets no controls, and no press is taken
+	{
+		*controlBits = 0;
+		*analogSteering = (OGLVector2D) {0, 0};
+		return;
+	}
+
 	*controlBits = gLocalInputEdges[playerNum].level | InputEdgeLatch_Take(&gLocalInputEdges[playerNum]);
 	*analogSteering = gLocalAnalogSteering[playerNum];
+}
+
+
+/******************* SET LOCAL UPLINK NEUTRAL *********************/
+//
+// LAN client: while the pause menu is open its uplink packets (which still carry the pause
+// request) send neutral controls, so nothing done in the menu drives the car.
+//
+
+void SetLocalUplinkNeutral(Boolean neutral)
+{
+	gLocalUplinkNeutral = neutral;
+}
+
+
+/******************* DISCARD LOCAL INPUT PRESSES *********************/
+//
+// Forget every press not yet handed to a tick or uplink packet, and what the last tick was
+// handed, so nothing pressed in the pause menu (or on a race's last tick) reaches the race
+// (or the screens after it, whose cameras still read GetLocalTickPress). Held controls stay
+// held; sample them first (GetLocalKeyState) so keys down now aren't new presses later.
+//
+
+void DiscardLocalInputPresses(void)
+{
+	for (int i = 0; i < MAX_PLAYERS; i++)
+	{
+		InputEdgeLatch_Take(&gLocalInputEdges[i]);
+		gLocalTickEdges[i] = 0;
+	}
 }
 
 

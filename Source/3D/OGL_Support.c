@@ -2022,7 +2022,8 @@ static char *UpdateDebugText(void) {
                "\nZ:\t\t%d"
                "\nNET:\t%c%d-%d"
                "\nSYNC:\t%d %04X",
-               (int)(gFramesPerSecond + .5f), gPolysThisFrame, gNumObjectNodes,
+               (int)(gRenderFramesPerSecond + .5f), // drawn frames, not race ticks
+               gPolysThisFrame, gNumObjectNodes,
                gVRAMUsedThisFrame / 1024, gNumTexturesAllocated, gNumPointers,
                MAX_SUPERTILES - gNumFreeSupertiles, MAX_SUPERTILES,
                GetNumBusyEffectChannels(), MAX_CHANNELS,

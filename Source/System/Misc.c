@@ -35,6 +35,7 @@ long	gPrefsFolderDirID;
 uint32_t 	seed0 = 0, seed1 = 0, seed2 = 0;
 
 float	gFramesPerSecond, gFramesPerSecondFrac;
+float	gRenderFramesPerSecond = 60.0f;			// the rendered frame rate CalcFramesPerSecond measured last (races step gFramesPerSecond at the fixed tick)
 
 int		gNumPointers = 0;
 long	gRAMAlloced = 0;
@@ -472,6 +473,7 @@ unsigned long deltaTime;
 		gFramesPerSecond = gCommandLine.smokeFixedFPS;
 
 	gFramesPerSecondFrac = 1.0f/gFramesPerSecond;		// calc fractional for multiplication
+	gRenderFramesPerSecond = gFramesPerSecond;			// SetSimulationTickRate replaces gFramesPerSecond in races, not this
 
 	time = currTime;	// reset for next time interval
 }
