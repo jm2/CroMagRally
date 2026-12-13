@@ -477,6 +477,26 @@ unsigned long deltaTime;
 }
 
 
+/********************* SET SIMULATION TICK RATE ****************************/
+//
+// Races: every simulation tick advances the same fixed dt on every machine (simtick.h),
+// whatever the display's frame rate. CalcFramesPerSecond still measures the rendered
+// frame rate, for menus and for animation done while drawing.
+//
+// --smoke-fixed-fps (local races only) replaces the tick rate, one tick per rendered frame.
+//
+
+void SetSimulationTickRate(void)
+{
+	if (gCommandLine.smokeFixedFPS && !gNetGameInProgress)
+		gFramesPerSecond = gCommandLine.smokeFixedFPS;
+	else
+		gFramesPerSecond = SIM_TICK_HZ;
+
+	gFramesPerSecondFrac = 1.0f/gFramesPerSecond;
+}
+
+
 /********************* IS POWER OF 2 ****************************/
 
 Boolean IsPowerOf2(int num)

@@ -287,7 +287,8 @@ int		i;
 		{
 			gPlayerInfo[i].quickRearView = GetNeedState(kControlBit_RearView, i);
 
-			if (GetNewNeedState(kNeed_CameraMode, i))
+			if (!priming && !forceRefreshMode						// a race tick (not the pause menu's refresh)...
+				&& GetLocalTickPress(i, kControlBit_CameraMode))	// ...handed this press (a frame may run several ticks or none)
 			{
 				gPlayerInfo[i].cameraMode++;
 				forceRefreshMode = true;

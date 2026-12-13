@@ -10,6 +10,7 @@
 /***************/
 
 #include "game.h"
+#include "inputstate.h"
 
 
 /**********************/
@@ -29,6 +30,15 @@ static void GetLocalKeyStateForPlayer(short playerNum, short gamepadSlot);
 /*     VARIABLES      */
 /**********************/
 
+		// Races simulate at a fixed tick while the controls are read once per rendered frame,
+		// so a frame can run zero, one or several ticks. Presses are latched here per local
+		// player slot and handed to exactly one tick (ApplyLocalInputEdgesForTick) or, on a
+		// LAN client, to one uplink packet (TakeLocalUplinkInput).
+
+static InputEdgeLatch	gLocalInputEdges[MAX_PLAYERS];
+static uint32_t			gLocalTickEdges[MAX_PLAYERS];		// what this tick was handed, whatever the AI does to controlBits_New
+static OGLVector2D		gLocalAnalogSteering[MAX_PLAYERS];	// as read, whatever a host packet since wrote into gPlayerInfo
+static uint32_t			gLocalInputSlots;					// bit n: slot n was read from this machine's controls
 
 
 /************************* INIT INPUT *********************************/
@@ -76,14 +86,18 @@ int	i;
 	for (i = 0; i < MAX_PLAYERS; i++)
 	{
 		gPlayerInfo[i].controlBits = gPlayerInfo[i].controlBits_New = 0;
+		InputEdgeLatch_Reset(&gLocalInputEdges[i]);
+		gLocalTickEdges[i] = 0;
+		gLocalAnalogSteering[i] = (OGLVector2D) {0, 0};
 	}
+	gLocalInputSlots = 0;
 }
 
 
 /********************* GET LOCAL KEY STATE *************************/
 //
-// Called at the end of the Main Loop, after rendering.  Gets the key state of *this* computer
-// for the next frame.
+// Called once per rendered frame. Gets the key state of *this* computer: the held bits go
+// straight into controlBits, the presses are latched until a tick or uplink packet takes them.
 //
 
 void GetLocalKeyState(void)
@@ -123,11 +137,10 @@ void GetLocalKeyState(void)
 
 static void GetLocalKeyStateForPlayer(short playerNum, short gamepadSlot)
 {
-uint32_t	mask,old;
+uint32_t	mask,level;
 short	i;
 
-	old = gPlayerInfo[playerNum].controlBits;						// remember old bits
-	gPlayerInfo[playerNum].controlBits = 0;							// initialize new bits
+	level = 0;
 	mask = 0x1;
 
 
@@ -136,20 +149,71 @@ short	i;
 	for (i = 0; i < NUM_CONTROL_BITS; i++)
 	{
 		if (GetNeedState(i, gamepadSlot))							// see if key is down (read from local gamepad slot)
-			gPlayerInfo[playerNum].controlBits |= mask;				// set bit in bitfield (store in network player slot)
-
+			level |= mask;											// set bit in bitfield (store in network player slot)
 		mask <<= 1;													// shift bit to next position
 	}
 
+	gPlayerInfo[playerNum].controlBits = level;
 
-			/* BUILD "NEW" BITFIELD */
 
-	gPlayerInfo[playerNum].controlBits_New = (gPlayerInfo[playerNum].controlBits ^ old) & gPlayerInfo[playerNum].controlBits;
+			/* LATCH THE "NEW" BITS UNTIL A TICK OR UPLINK PACKET TAKES THEM */
+
+	InputEdgeLatch_Sample(&gLocalInputEdges[playerNum], level);
+	gLocalInputSlots |= 1u << playerNum;
 
 
 			/* COPY ANALOG STEERING */
 
-	gPlayerInfo[playerNum].analogSteering = GetAnalogSteering(gamepadSlot);
+	gLocalAnalogSteering[playerNum] = GetAnalogSteering(gamepadSlot);
+	gPlayerInfo[playerNum].analogSteering = gLocalAnalogSteering[playerNum];
+}
+
+
+/******************* APPLY LOCAL INPUT EDGES FOR TICK *********************/
+//
+// Single player and LAN host: call right before each simulation tick. Every local player
+// gets the presses latched since the previous tick, so a press fires on exactly one tick
+// even when a frame runs several ticks or none.
+//
+
+void ApplyLocalInputEdgesForTick(void)
+{
+	for (int i = 0; i < MAX_PLAYERS; i++)
+	{
+		if (gLocalInputSlots & (1u << i))
+		{
+			gLocalTickEdges[i] = InputEdgeLatch_Take(&gLocalInputEdges[i]);
+			gPlayerInfo[i].controlBits_New = gLocalTickEdges[i];
+		}
+	}
+}
+
+
+/******************* GET LOCAL TICK PRESS *********************/
+//
+// Whether a local player pressed `control` for this tick. Unlike GetControlStateNew this
+// isn't cleared when the AI takes over the car (self-running demo, smoke autopilot), so
+// view controls such as the camera mode keep working there as they did before.
+//
+
+Boolean GetLocalTickPress(short player, uint32_t control)
+{
+	return (gLocalTickEdges[player] & (1u << control)) != 0;
+}
+
+
+/******************* TAKE LOCAL UPLINK INPUT *********************/
+//
+// LAN client: the controls for the next input packet to the host, as last read (host
+// packets overwrite gPlayerInfo meanwhile). A press since the previous packet is sent as
+// held even if the key is already up again, so the host (which derives edges from
+// successive packets) sees every tap exactly once.
+//
+
+void TakeLocalUplinkInput(short playerNum, uint32_t *controlBits, OGLVector2D *analogSteering)
+{
+	*controlBits = gLocalInputEdges[playerNum].level | InputEdgeLatch_Take(&gLocalInputEdges[playerNum]);
+	*analogSteering = gLocalAnalogSteering[playerNum];
 }
 
 

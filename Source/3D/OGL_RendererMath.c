@@ -118,6 +118,134 @@ void OGL_TransformDirectionEye(const OGLMatrix4x4 *mv, const OGLVector3D *dir,
   out3[2] = ez;
 }
 
+static bool AllFinite(const float *v, int n) {
+  for (int i = 0; i < n; i++) {
+    if (!isfinite(v[i]))
+      return false;
+  }
+  return true;
+}
+
+static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+static bool MovedTooFar(float dx, float dy, float dz, float maxDist) {
+  float distSq = dx * dx + dy * dy + dz * dz;
+  return !(distSq <= maxDist * maxDist); // also true if NaN
+}
+
+bool OGL_InterpolateTransform(const OGLMatrix4x4 *prev, const OGLMatrix4x4 *cur,
+                              float alpha, float maxTranslation,
+                              OGLMatrix4x4 *out) {
+  const float *p = prev->value;
+  const float *c = cur->value;
+  float result[16];
+
+  if (!(alpha >= 0.0f)) // NaN or negative
+    alpha = 0.0f;
+  if (alpha > 1.0f)
+    alpha = 1.0f;
+
+  if (!AllFinite(p, 16) || !AllFinite(c, 16) ||
+      MovedTooFar(c[M03] - p[M03], c[M13] - p[M13], c[M23] - p[M23],
+                  maxTranslation)) {
+    *out = *cur;
+    return false;
+  }
+
+  /* BLEND THE THREE AXES OF THE 3x3 PART (COLUMNS 0..2) */
+
+  static const int kAxis[3] = {0, 4, 8}; // first element of each column
+  for (int a = 0; a < 3; a++) {
+    const float *pa = &p[kAxis[a]];
+    const float *ca = &c[kAxis[a]];
+    float *ra = &result[kAxis[a]];
+
+    float lenPrev = sqrtf(pa[0] * pa[0] + pa[1] * pa[1] + pa[2] * pa[2]);
+    float lenCur = sqrtf(ca[0] * ca[0] + ca[1] * ca[1] + ca[2] * ca[2]);
+    float dot = pa[0] * ca[0] + pa[1] * ca[1] + pa[2] * ca[2];
+
+    if (lenPrev <= 0.0f || lenCur <= 0.0f ||
+        dot < 0.70710678f * lenPrev * lenCur) { // turned > 45 degrees: snap
+      *out = *cur;
+      return false;
+    }
+
+    // Lerp the unit axes (so a change of scale doesn't bend the turn), then give the
+    // result the lerped length.
+    float x = Lerp(pa[0] / lenPrev, ca[0] / lenCur, alpha);
+    float y = Lerp(pa[1] / lenPrev, ca[1] / lenCur, alpha);
+    float z = Lerp(pa[2] / lenPrev, ca[2] / lenCur, alpha);
+    float len = sqrtf(x * x + y * y + z * z); // > 0.9: the axes are < 45 degrees apart
+    float scale = Lerp(lenPrev, lenCur, alpha) / len;
+    ra[0] = x * scale;
+    ra[1] = y * scale;
+    ra[2] = z * scale;
+  }
+
+  /* BLEND THE TRANSLATION, KEEP THE BOTTOM ROW */
+
+  result[M03] = Lerp(p[M03], c[M03], alpha);
+  result[M13] = Lerp(p[M13], c[M13], alpha);
+  result[M23] = Lerp(p[M23], c[M23], alpha);
+  result[M30] = c[M30];
+  result[M31] = c[M31];
+  result[M32] = c[M32];
+  result[M33] = c[M33];
+
+  memcpy(out->value, result, sizeof(result));
+  return true;
+}
+
+bool OGL_InterpolateCameraPlacement(const OGLCameraPlacement *prev,
+                                    const OGLCameraPlacement *cur, float alpha,
+                                    float maxTranslation,
+                                    OGLCameraPlacement *out) {
+  const float pv[9] = {prev->cameraLocation.x,  prev->cameraLocation.y,
+                       prev->cameraLocation.z,  prev->pointOfInterest.x,
+                       prev->pointOfInterest.y, prev->pointOfInterest.z,
+                       prev->upVector.x,        prev->upVector.y,
+                       prev->upVector.z};
+  const float cv[9] = {cur->cameraLocation.x,  cur->cameraLocation.y,
+                       cur->cameraLocation.z,  cur->pointOfInterest.x,
+                       cur->pointOfInterest.y, cur->pointOfInterest.z,
+                       cur->upVector.x,        cur->upVector.y,
+                       cur->upVector.z};
+
+  if (!(alpha >= 0.0f))
+    alpha = 0.0f;
+  if (alpha > 1.0f)
+    alpha = 1.0f;
+
+  if (!AllFinite(pv, 9) || !AllFinite(cv, 9) ||
+      MovedTooFar(cv[0] - pv[0], cv[1] - pv[1], cv[2] - pv[2], maxTranslation) ||
+      MovedTooFar(cv[3] - pv[3], cv[4] - pv[4], cv[5] - pv[5], maxTranslation)) {
+    *out = *cur;
+    return false;
+  }
+
+  float ux = Lerp(pv[6], cv[6], alpha);
+  float uy = Lerp(pv[7], cv[7], alpha);
+  float uz = Lerp(pv[8], cv[8], alpha);
+  float upLen = sqrtf(ux * ux + uy * uy + uz * uz);
+  if (!(upLen > 1e-6f)) { // up vector flipped over in one tick
+    *out = *cur;
+    return false;
+  }
+
+  OGLCameraPlacement result;
+  result.cameraLocation.x = Lerp(pv[0], cv[0], alpha);
+  result.cameraLocation.y = Lerp(pv[1], cv[1], alpha);
+  result.cameraLocation.z = Lerp(pv[2], cv[2], alpha);
+  result.pointOfInterest.x = Lerp(pv[3], cv[3], alpha);
+  result.pointOfInterest.y = Lerp(pv[4], cv[4], alpha);
+  result.pointOfInterest.z = Lerp(pv[5], cv[5], alpha);
+  result.upVector.x = ux / upLen;
+  result.upVector.y = uy / upLen;
+  result.upVector.z = uz / upLen;
+  *out = result;
+  return true;
+}
+
 void OGL_InitGammaTables(uint8_t ramp8[256], uint16_t ramp5[32],
                          float rampF[256], double gamma) {
   for (int i = 0; i < 256; i++) {

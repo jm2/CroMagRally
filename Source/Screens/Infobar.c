@@ -1112,12 +1112,45 @@ short	p = objNode->PlayerNum;
 }
 
 
+/********************** UPDATE STARTING LIGHT *************************/
+//
+// Simulation: counts the starting light down once per race tick, gives the cars control
+// at green and calls each light. (This used to happen while drawing the infobar, so it
+// ran per rendered frame and stalled while the infobar was hidden.)
+//
+
+void UpdateStartingLight(void)
+{
+int		oldTimer;
+
+	if (gStartingLightTimer <= 0.0f)
+		return;
+
+	if (gCameraStartupTimer >= .2f)									// dont tick down until camera intro is about done
+		return;
+
+	oldTimer = gStartingLightTimer;
+	gStartingLightTimer -= gFramesPerSecondFrac;
+
+	if (gStartingLightTimer <= 1.0f)								// green
+		gNoCarControls = false;										// once green we have control
+
+
+			/* IF CHANGED, THEN BEEP */
+
+	if (oldTimer != (int)gStartingLightTimer)
+	{
+		static const short voice[] = {EFFECT_GO, EFFECT_SET, EFFECT_READY};
+
+		PlayAnnouncerSound(voice[(int)gStartingLightTimer], true, 0);
+	}
+}
+
+
 /********************** DRAW STARTING LIGHT *************************/
 
 static void Infobar_DrawStartingLight(Byte whichPane)
 {
-int		oldTimer;
-
 	if (gSimulationPaused)
 		return;
 
@@ -1126,11 +1159,7 @@ int		oldTimer;
 	if (gStartingLightTimer <= 0.0f)
 		return;
 
-	oldTimer = gStartingLightTimer;
-
-	if (gCameraStartupTimer < .2f)									// dont tick down until camera intro is about done
-		gStartingLightTimer -= gFramesPerSecondFrac / (float)gNumSplitScreenPanes;
-	else
+	if (gCameraStartupTimer >= .2f)									// not lit until camera intro is about done
 		return;
 
 
@@ -1140,7 +1169,6 @@ int		oldTimer;
 
 	if (gStartingLightTimer <= 1.0f)								// green
 	{
-		gNoCarControls = false;										// once green we have control
 		spriteNo = INFOBAR_SObjType_Go;
 	}
 	else
@@ -1158,17 +1186,6 @@ int		oldTimer;
 			GetIconY(whichPane, ICON_STARTLIGHT),
 			GetIconScale(ICON_STARTLIGHT),
 			INFOBAR_SPRITE_FLAGS);
-
-
-
-			/* IF CHANGED, THEN BEEP */
-
-	if (oldTimer != (int)gStartingLightTimer)
-	{
-		static const short voice[] = {EFFECT_GO, EFFECT_SET, EFFECT_READY};
-
-		PlayAnnouncerSound(voice[(int)gStartingLightTimer], true, 0);
-	}
 }
 
 

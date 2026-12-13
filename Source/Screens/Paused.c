@@ -166,10 +166,13 @@ static void UpdatePausedMenuCallback(void)
 
 	if (gNetGameInProgress && gIsNetworkClient)
 	{
+		const float menuFPS = gFramesPerSecond;			// the menu animates at its own frame rate; race ticks use the host's dt
+		const float menuFPSFrac = gFramesPerSecondFrac;
+
 		Net_Pump();										// drain host packets into the ring + flush send rings (non-blocking)
 		NetCheck_ConnectionTimeouts();					// CMR7 Stage 4: host-link badge/drop policy (errors out the menu below if the host is gone)
 
-		AdvanceClientSimulation(false);
+		AdvanceClientSimulationOnClock(false, gClientCatchUpMax, NULL);	// the race ticks on while the host hasn't paused yet
 
 		// Re-assert our pause intent (the menu is open) and keep the wall-clock uplink alive even
 		// across a downlink stall. Seeding schedulePause=true forces pauseState=1 each emitted packet
@@ -177,9 +180,13 @@ static void UpdatePausedMenuCallback(void)
 		if (gIsNetworkClient && gNetGameInProgress && !IsGameSimulationComplete())
 		{
 			Boolean schedulePause = true;
+			GetLocalKeyState();						// the menu loop has already read the keyboard this frame
 			SampleAndSendLocalInput(&schedulePause);
 			Net_Pump();								// flush the just-enqueued input packets
 		}
+
+		gFramesPerSecond = menuFPS;
+		gFramesPerSecondFrac = menuFPSFrac;
 
 		// CMR7 Stage 4: a dead net game (host gone / everybody left) must break the menu so PlayArea
 		// can tear it down, instead of spinning the pause loop forever.
@@ -200,25 +207,44 @@ static void UpdatePausedMenuCallback(void)
 
 	if (gNetGameInProgress && gIsNetworkHost)
 	{
+		const float menuFPS = gFramesPerSecond;			// the menu animates at its own frame rate; race ticks use the fixed dt
+		const float menuFPSFrac = gFramesPerSecondFrac;
+
 		// The host never blocks — drain client inputs (non-blocking), resolve them
-		// (substitute/coalesce), then broadcast, keeping the full-rate lockstep alive while
-		// the pause menu is open.
+		// (substitute/coalesce), then broadcast, keeping the lockstep alive at the race
+		// tick rate (clients play one host packet per tick) while the pause menu is open.
 		Net_Pump();
 		NetCheck_ConnectionTimeouts();					// CMR7 Stage 4: per-client badge/drop policy (schedules frame-aligned become-bot)
-		Host_ConsumeClientInputs();
-		// A send failure can call NetGameFatalError -> EndNetworkGame (clears gIsNetworkHost).
-		if (gIsNetworkHost && gNetGameInProgress)
-			HostSend_ControlInfoToClients();
+
+		int ticks = RaceClock_TicksDue();
+		for (int t = 0; t < ticks && gIsNetworkHost && gNetGameInProgress && !gGameOver; t++)
+		{
+			Net_Pump();
+			Host_ConsumeClientInputs();
+			ApplyLocalInputEdgesForTick();				// nothing read while paused: no stale press goes out
+			// A send failure can call NetGameFatalError -> EndNetworkGame (clears gIsNetworkHost).
+			if (gIsNetworkHost && gNetGameInProgress)
+				HostSend_ControlInfoToClients();		// also sets the race tick's dt
+
+			ApplyPendingFrameEvents();					// become-bot at the right frame
+			MoveObjects();
+			DoPlayerTerrainUpdate();					// need to call this to keep supertiles active
+		}
+		if (ticks == 0)
+			KeepTerrainAliveForRender();
+
+		gFramesPerSecond = menuFPS;
+		gFramesPerSecondFrac = menuFPSFrac;
+
+		if (gNetSequenceState >= kNetSequence_Error || gGameOver)
+			KillMenu('bail');							// CMR7 Stage 4: break the menu so PlayArea tears down a dead net game
+		return;
 	}
 
-	ApplyPendingFrameEvents();							// become-bot at the right frame (no-op outside a net game)
+	ApplyPendingFrameEvents();							// no-op outside a net game
 
 	MoveObjects();
 	DoPlayerTerrainUpdate();							// need to call this to keep supertiles active
-
-	if (gNetGameInProgress && gIsNetworkHost
-		&& (gNetSequenceState >= kNetSequence_Error || gGameOver))
-		KillMenu('bail');							// CMR7 Stage 4: break the menu so PlayArea tears down a dead net game
 }
 
 void DoPaused(void)

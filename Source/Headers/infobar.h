@@ -21,6 +21,7 @@ typedef struct
 
 void InitInfobar(void);
 void DisposeInfobar(void);
+void UpdateStartingLight(void);
 void ShowLapNum(short playerNum);
 void ShowFinalPlace(short playerNum, int rankInScoreboard);
 PlaceNumber GetPlaceNumber(int place);

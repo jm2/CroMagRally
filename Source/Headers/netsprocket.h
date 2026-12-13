@@ -23,7 +23,7 @@ typedef int sockfd_t;
 #define kNSpMaxPayloadLength 1024			// 512->1024 for twelve players: the host control msg is 628 B at MAX_PLAYERS 12
 #define kNSpMaxMessageLength (kNSpMaxPayloadLength + sizeof(NSpMessageHeader))
 
-#define kNSpCMRProtocol4CC 'CMR8'			// CMR8 (unreleased) requires initialized readiness fields; reject older peers at handshake
+#define kNSpCMRProtocol4CC 'CMR9'			// CMR9 (unreleased): fixed race tick (SIM_TICK_HZ), one host packet per tick; CMR8 added the readiness fields; reject older peers at handshake
 
 typedef enum
 {

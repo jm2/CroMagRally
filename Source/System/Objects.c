@@ -10,6 +10,7 @@
 
 #include "bones.h"
 #include "game.h"
+#include "interpolation.h"
 #include <stddef.h>
 
 extern int gMyState_ProjectionType;
@@ -634,6 +635,7 @@ void DrawObjects(void) {
                                           theNode->Coord.z, cameraX, cameraZ);
 
       UpdateObjectTransforms(theNode);
+      InterpolationNodeRebuiltForDraw(theNode); // races: draw it between ticks
     }
 
     /************************/

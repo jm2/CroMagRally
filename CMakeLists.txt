@@ -651,7 +651,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 		target_link_libraries(CroMagRallyValidationTests PRIVATE m)
 	endif()
 	add_test(NAME validation COMMAND CroMagRallyValidationTests)
-	add_executable(CroMagRallyGameSimulationTests Tests/GameSimulationTests.c Source/System/GameSimulation.c)
+	add_executable(CroMagRallyGameSimulationTests Tests/GameSimulationTests.c Source/System/GameSimulation.c
+		Source/System/SimTick.c)
 	target_include_directories(CroMagRallyGameSimulationTests PRIVATE ${GAME_GENERATED_INCLUDE_DIR} ${GAME_SRCDIR}/Headers)
 	target_link_libraries(CroMagRallyGameSimulationTests PRIVATE Pomme SDL3::SDL3)
 	if(MSVC)
@@ -665,6 +666,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 	cmr_add_gameplay_test(CroMagRallyFiniteGuardTests finite_guard Tests/FiniteGuardTests.c Source/System/FiniteGuard.c)
 	cmr_add_gameplay_test(CroMagRallyFenceCollisionTests fence_collision Tests/FenceCollisionTests.c Source/Terrain/Fences.c Source/3D/3DMath.c)
 	cmr_add_gameplay_test(CroMagRallyRendererTests renderer Tests/RendererTests.c Source/3D/OGL_RendererMath.c Source/3D/3DMath.c)
+	cmr_add_gameplay_test(CroMagRallyFixedTickTests fixed_tick Tests/FixedTickTests.c Source/System/SimTick.c
+		Source/System/InputState.c)
 	add_executable(CroMagRallyAssetLoaderTests Tests/AssetLoaderTests.c
 		Source/3D/BG3DValidation.c Source/System/LZSSDecode.c)
 	target_include_directories(CroMagRallyAssetLoaderTests PRIVATE ${GAME_GENERATED_INCLUDE_DIR} ${GAME_SRCDIR}/Headers)

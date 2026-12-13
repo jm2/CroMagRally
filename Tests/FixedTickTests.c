@@ -1,0 +1,270 @@
+// Fixed race tick: the wall-clock accumulator, the LAN client's playout planner, the
+// per-tick input edge latch, and the netcode constants rescaled from 60 Hz frames.
+
+#include "simtick.h"
+#include "inputstate.h"
+#include "game.h"
+#include "network.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(condition) do { if (!(condition)) { \
+	fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); \
+	exit(EXIT_FAILURE); } } while (0)
+
+
+/************************* ACCUMULATOR *****************************/
+
+// Runs frames of the given length for `seconds` and returns the ticks stepped.
+static int RunFrames(SimClock *clock, double *now, double frameSeconds, double seconds, int *maxPerFrame)
+{
+	int total = 0;
+	int frames = (int) lround(seconds / frameSeconds);
+	for (int f = 0; f < frames; f++)
+	{
+		*now += frameSeconds;
+		int ticks = SimClock_Advance(clock, *now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME);
+		CHECK(ticks >= 0 && ticks <= SIM_MAX_TICKS_PER_FRAME);
+		float alpha = SimClock_Alpha(clock, SIM_TICK_SECONDS);
+		CHECK(alpha >= 0.0f && alpha <= 1.0f);
+		if (maxPerFrame && ticks > *maxPerFrame)
+			*maxPerFrame = ticks;
+		total += ticks;
+	}
+	return total;
+}
+
+static void TestAccumulator(void)
+{
+	SimClock clock;
+	double now = 1000.0;
+
+			// The first frame after a reset steps once, then waits for the wall clock.
+
+	SimClock_Reset(&clock, now, SIM_TICK_SECONDS);
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 1);
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(SimClock_Alpha(&clock, SIM_TICK_SECONDS) == 0.0f);
+
+			// Any display rate steps the same race time: SIM_TICK_HZ ticks a second.
+
+	static const double kDisplayHz[] = {30, 50, 59.94, 60, 75, 90, 120, 144, 165, 240, 360};
+	for (size_t i = 0; i < sizeof(kDisplayHz) / sizeof(kDisplayHz[0]); i++)
+	{
+		int most = 0;
+		int ticks = RunFrames(&clock, &now, 1.0 / kDisplayHz[i], 10.0, &most);
+		CHECK(abs(ticks - 10 * SIM_TICK_HZ) <= 1);
+		CHECK(most <= (int) ceil(SIM_TICK_HZ / kDisplayHz[i]) + 1);
+	}
+
+			// Half a tick in: alpha says so, and the next half steps exactly one tick.
+
+	SimClock_Reset(&clock, now, SIM_TICK_SECONDS);
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 1);
+	now += SIM_TICK_SECONDS * 0.5;
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(fabsf(SimClock_Alpha(&clock, SIM_TICK_SECONDS) - 0.5f) < 1e-4f);
+	now += SIM_TICK_SECONDS * 0.501;
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 1);
+	CHECK(SimClock_Alpha(&clock, SIM_TICK_SECONDS) < 2e-3f);
+
+			// A long stall runs at most SIM_MAX_TICKS_PER_FRAME and drops the rest, keeping
+			// only the fraction of a tick, so the next frame doesn't burst again.
+
+	now += SIM_TICK_SECONDS * 0.25;
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 0);
+	now += 2.0;
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == SIM_MAX_TICKS_PER_FRAME);
+	CHECK(SimClock_Alpha(&clock, SIM_TICK_SECONDS) < 1.0f);
+	now += SIM_TICK_SECONDS * 0.1;
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) <= 1);
+
+			// A clock that goes backwards owes nothing (and doesn't owe it back later).
+
+	SimClock_Reset(&clock, now, SIM_TICK_SECONDS);
+	CHECK(SimClock_Advance(&clock, now, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 1);
+	CHECK(SimClock_Advance(&clock, now - 1.0, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(SimClock_Advance(&clock, now - 1.0 + SIM_TICK_SECONDS * 1.5, SIM_TICK_SECONDS, SIM_MAX_TICKS_PER_FRAME) == 1);
+}
+
+
+/************************* INPUT EDGES *****************************/
+
+static void TestEdgeLatch(void)
+{
+	InputEdgeLatch latch;
+	const uint32_t A = 1u << 3, B = 1u << 7;
+
+			// A press read on a frame that runs no tick reaches the next tick.
+
+	InputEdgeLatch_Reset(&latch);
+	InputEdgeLatch_Sample(&latch, A);			// frame 1: no tick
+	InputEdgeLatch_Sample(&latch, A);			// frame 2: still held
+	CHECK(InputEdgeLatch_Take(&latch) == A);	// ...its tick sees the press once
+	CHECK(InputEdgeLatch_Take(&latch) == 0);	// the frame's second tick doesn't see it again
+	InputEdgeLatch_Sample(&latch, A);			// still held next frame: no new press
+	CHECK(InputEdgeLatch_Take(&latch) == 0);
+
+			// A tap that is down and up again between two ticks still counts once.
+
+	InputEdgeLatch_Sample(&latch, 0);
+	InputEdgeLatch_Sample(&latch, B);
+	InputEdgeLatch_Sample(&latch, 0);
+	CHECK(InputEdgeLatch_Take(&latch) == B);
+	CHECK(InputEdgeLatch_Take(&latch) == 0);
+
+			// Release and press again: a new press.
+
+	InputEdgeLatch_Sample(&latch, A | B);
+	CHECK(InputEdgeLatch_Take(&latch) == (A | B));
+	InputEdgeLatch_Sample(&latch, B);
+	InputEdgeLatch_Sample(&latch, A | B);
+	CHECK(InputEdgeLatch_Take(&latch) == A);
+
+			// Over a long run of frames with 0..3 ticks each, every press is taken by
+			// exactly one tick, and no tick sees a press that wasn't made.
+
+	InputEdgeLatch_Reset(&latch);
+	uint32_t rng = 12345, level = 0;
+	int presses = 0, delivered = 0, pending = 0;
+	for (int frame = 0; frame < 10000; frame++)
+	{
+		rng = rng * 1103515245u + 12345u;
+		uint32_t newLevel = (rng >> 16) & (A | B);
+		if ((newLevel & A) && !(level & A)) { presses++; pending |= 1; }
+		if ((newLevel & B) && !(level & B)) { presses++; pending |= 2; }
+		level = newLevel;
+		InputEdgeLatch_Sample(&latch, level);
+
+		int ticks = (int) ((rng >> 8) % 4);
+		for (int t = 0; t < ticks; t++)
+		{
+			uint32_t edges = InputEdgeLatch_Take(&latch);
+			CHECK(!(edges & A) || (pending & 1));
+			CHECK(!(edges & B) || (pending & 2));
+			if (edges & A) { delivered++; pending &= ~1; }
+			if (edges & B) { delivered++; pending &= ~2; }
+		}
+	}
+	uint32_t left = InputEdgeLatch_Take(&latch);
+	delivered += ((left & A) != 0) + ((left & B) != 0);
+	CHECK(presses > 1000);
+	// A press made again before a tick took the first merges with it, as it always did
+	// within one frame; every press is otherwise delivered exactly once.
+	CHECK(delivered <= presses && delivered >= presses * 9 / 10);
+}
+
+
+/************************* CLIENT PLAYOUT *****************************/
+
+// Simulates a client: each frame `arrivals[f]` host packets arrive, the clock says `due`
+// ticks are due. Returns the frames that held (wanted a tick, had nothing).
+static int Playout(ClientPlayout *playout, int *buffered, const int *arrivals, int numArrivals,
+				   int due, int frames, int *stepped)
+{
+	int holds = 0;
+	for (int f = 0; f < frames; f++)
+	{
+		*buffered += arrivals[f % numArrivals];
+		int steps = ClientPlayout_Plan(playout, due, *buffered, SIM_MAX_TICKS_PER_FRAME);
+		CHECK(steps >= 0 && steps <= *buffered && steps <= SIM_MAX_TICKS_PER_FRAME);
+		if (steps == 0 && due > 0)
+			holds++;
+		*buffered -= steps;
+		*stepped += steps;
+	}
+	return holds;
+}
+
+static void TestClientPlayout(void)
+{
+	ClientPlayout playout;
+	int buffered, stepped;
+
+			/* PLAYS WHAT IS DUE, HOLDS WHEN EMPTY */
+
+	ClientPlayout_Reset(&playout);
+	CHECK(ClientPlayout_Plan(&playout, 2, 5, SIM_MAX_TICKS_PER_FRAME) == 2);
+	CHECK(ClientPlayout_Plan(&playout, 2, 1, SIM_MAX_TICKS_PER_FRAME) == 1);
+	CHECK(ClientPlayout_Plan(&playout, 2, 0, SIM_MAX_TICKS_PER_FRAME) == 0);
+	CHECK(ClientPlayout_Plan(&playout, 0, 2, SIM_MAX_TICKS_PER_FRAME) == 0);
+
+			/* A STALL'S BURST IS PLAYED OFF AT ONCE, WITHIN THE PER-FRAME CAP */
+
+	ClientPlayout_Reset(&playout);
+	int burst = CLIENT_PLAYOUT_MAX_BACKLOG + 6;
+	CHECK(ClientPlayout_Plan(&playout, 1, burst, 100) == burst - CLIENT_PLAYOUT_TARGET);
+	CHECK(ClientPlayout_Plan(&playout, 1, burst, 3) == 3);
+
+			/* STEADY ARRIVALS WITH SURPLUS LATENCY: TRIMMED DOWN TO THE TARGET, THEN STEADY */
+
+	static const int one[] = {1};
+	ClientPlayout_Reset(&playout);
+	buffered = CLIENT_PLAYOUT_TARGET + 5;
+	stepped = 0;
+	CHECK(Playout(&playout, &buffered, one, 1, 1, 20 * CLIENT_PLAYOUT_WINDOW, &stepped) == 0);
+	CHECK(buffered == CLIENT_PLAYOUT_TARGET);
+	CHECK(stepped == 20 * CLIENT_PLAYOUT_WINDOW + 5);
+
+			// ...and the same at 60 Hz rendering (two ticks, two packets a frame).
+
+	static const int two[] = {2};
+	ClientPlayout_Reset(&playout);
+	buffered = CLIENT_PLAYOUT_TARGET + 7;
+	stepped = 0;
+	CHECK(Playout(&playout, &buffered, two, 1, 2, 20 * CLIENT_PLAYOUT_WINDOW, &stepped) == 0);
+	CHECK(buffered == CLIENT_PLAYOUT_TARGET);
+
+			/* JITTERY ARRIVALS: THE BACKLOG THE JITTER NEEDS IS KEPT, SO NO HOLDS */
+
+	static const int pairs[] = {2, 0};
+	static const int clumps[] = {3, 0, 0};
+	ClientPlayout_Reset(&playout);
+	buffered = 0;
+	stepped = 0;
+	CHECK(Playout(&playout, &buffered, pairs, 2, 1, 1000, &stepped) == 0);
+	CHECK(stepped == 1000);
+	ClientPlayout_Reset(&playout);
+	buffered = 0;
+	stepped = 0;
+	CHECK(Playout(&playout, &buffered, clumps, 3, 1, 999, &stepped) == 0);
+	CHECK(stepped == 999);
+
+			/* A DISPLAY FASTER THAN THE TICK: FRAMES WITH NOTHING DUE NEVER STEP */
+
+	ClientPlayout_Reset(&playout);
+	CHECK(ClientPlayout_Plan(&playout, 0, CLIENT_PLAYOUT_MAX_BACKLOG + 10, SIM_MAX_TICKS_PER_FRAME) == 0);
+}
+
+
+/************************* RESCALED CONSTANTS *****************************/
+
+static void TestRescaledConstants(void)
+{
+	const double perTick = 60.0 / SIM_TICK_HZ;
+
+	CHECK(fabs(NET_SYNC_PULL_PER_TICK - (1.0 - pow(1.0 - 0.2, perTick))) < 1e-7);
+	CHECK(fabs(NET_SUB_ANALOG_DECAY_PER_TICK - pow(0.9, perTick)) < 1e-7);
+
+			// The same per second as the 60 Hz tuning.
+
+	CHECK(fabs(pow(1.0 - NET_SYNC_PULL_PER_TICK, SIM_TICK_HZ) - pow(0.8, 60)) < 1e-6);
+	CHECK(fabs(pow(NET_SUB_ANALOG_DECAY_PER_TICK, SIM_TICK_HZ) - pow(0.9, 60)) < 1e-5);
+
+	CHECK(SIM_TICKS_FROM_60HZ(60) == SIM_TICK_HZ);
+	CHECK(NET_MAX_INPUT_DEPTH == SIM_TICKS_FROM_60HZ(8));
+	CHECK(NET_MAX_EVENT_LEAD > NET_MAX_INPUT_DEPTH);
+	CHECK(NET_INPUT_QUEUE_SIZE >= SIM_TICK_HZ * 2);			// a couple of seconds of input
+}
+
+
+int main(void)
+{
+	TestAccumulator();
+	TestEdgeLatch();
+	TestClientPlayout();
+	TestRescaledConstants();
+	puts("Fixed tick tests passed");
+	return 0;
+}

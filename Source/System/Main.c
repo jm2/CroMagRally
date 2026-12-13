@@ -14,6 +14,8 @@
 #include "miscscreens.h"
 #include "network.h"
 #include "race_metrics.h"
+#include "interpolation.h"
+#include <limits.h>
 #include <SDL3/SDL.h>
 #if defined(__ANDROID__)
 #include <jni.h>
@@ -25,7 +27,7 @@
 #endif
 #include <stdio.h>
 
-int			gTargetFPS = 0;  // 0 = uncapped (vsync), set during network game setup
+int			gTargetFPS = 0;  // LAN games' lowest display rate (negotiated at setup); informational since races tick at SIM_TICK_HZ
 
 
 /****************************/
@@ -61,7 +63,7 @@ static void TallyTokens(void);
 Byte				gDebugMode = 0;				// 0 == none, 1 = fps, 2 = all
 Boolean				gIsInGame = false;
 
-int					gClientCatchUpMax = 3;		// CMR7 Stage 3: client bounded catch-up K_max per render frame (weakest-Android fallback 2)
+int					gClientCatchUpMax = SIM_MAX_TICKS_PER_FRAME;	// client: most host packets (race ticks) applied per render frame
 
 uint32_t				gAutoFadeStatusBits;
 
@@ -985,14 +987,16 @@ static void CheckCheats(void)
 //
 // Returns true when the run should leave the game loop after this frame.
 //
-// A net race counts simulated frames, which every peer steps in lockstep with the host.
-// A client stops after its frames. The host keeps racing until every client has left (the
-// last departure ends its game), so no client sees the host quit before its own frames.
+// A smoke run counts simulation ticks (with --smoke-fixed-fps, one per rendered frame); a
+// frame never steps past the count. A net race counts the ticks every peer steps in lockstep
+// with the host. A client stops after its ticks. The host keeps racing until every client
+// has left (the last departure ends its game), so no client sees the host quit before its
+// own ticks.
 //
 
 #define	SMOKE_NET_HOST_LINGER_MS	30000
 
-static int		gSmokeFramesRemaining;
+static Boolean	gSmokeTicksPending;
 static uint64_t	gSmokeHostLingerDeadline;
 
 // --smoke-metrics: log the practice race's METRICS lines (race_metrics.h).
@@ -1002,14 +1006,27 @@ static void ReportSmokeRaceMetrics(const char *why)
 		ReportRaceMetrics(why, gTrackNum + 1, gPlayerInfo, gNumTotalPlayers, gNumCheckpoints);
 }
 
+// How many more ticks this frame may step before the smoke run's count (no limit otherwise).
+static int SmokeTicksLeft(void)
+{
+	if (!gSmokeTicksPending)
+		return INT_MAX;
+	if (gSimulationFrame >= (uint32_t) gCommandLine.smokeTestFrames)
+		return 0;
+	return (int) ((uint32_t) gCommandLine.smokeTestFrames - gSimulationFrame);
+}
+
 static Boolean UpdateSmokeTestFrame(void)
 {
-	if (gSmokeFramesRemaining > 0)
+	if (gSmokeTicksPending)
 	{
+		if (gSimulationFrame < (uint32_t) gCommandLine.smokeTestFrames)
+			return false;
+
+		gSmokeTicksPending = false;
+
 		if (!gNetGameInProgress)
 		{
-			if (--gSmokeFramesRemaining > 0)
-				return false;
 			if (gGameMode == GAME_MODE_MULTIPLAYERRACE)
 				SDL_Log("SMOKE: local race track %d with %d players and %d cars rendered %d frames",
 						gTrackNum + 1, gNumRealPlayers, gNumTotalPlayers, gCommandLine.smokeTestFrames);
@@ -1020,10 +1037,6 @@ static Boolean UpdateSmokeTestFrame(void)
 			return true;
 		}
 
-		if (gSimulationFrame < (uint32_t) gCommandLine.smokeTestFrames)
-			return false;
-
-		gSmokeFramesRemaining = 0;
 		SDL_Log("SMOKE: net race track %d player %d/%d simulated %d frames with %d cars, %u CPU POW uses",
 				gTrackNum + 1, gMyNetworkPlayerNum + 1, gNumRealPlayers, gCommandLine.smokeTestFrames, gNumTotalPlayers,
 				(unsigned) Net_GetCPUPOWUses());
@@ -1050,13 +1063,29 @@ static Boolean UpdateSmokeTestFrame(void)
 }
 
 
+/**************** RESUME RACE CLOCK AFTER PAUSE ************************/
+//
+// A local race doesn't run while the pause menu is up: don't owe the time it was open.
+// A net race kept ticking off the race clock in the pause menu (UpdatePausedMenuCallback),
+// so its clock just carries on. Either way, our own pause request is over.
+//
+
+static void ResumeRaceClockAfterPause(void)
+{
+	if (!gNetGameInProgress)
+		RaceClock_Reset();
+
+	gPlayerInfo[gMyNetworkPlayerNum].net.pauseState = 0;
+}
+
+
 /**************** PLAY AREA ************************/
 
 static void PlayArea(void)
 {
 	Boolean schedulePause = false;
 
-	gSmokeFramesRemaining = gCommandLine.smokeTestFrames;
+	gSmokeTicksPending = gCommandLine.smokeTestFrames > 0;
 	gSmokeHostLingerDeadline = 0;
 
 
@@ -1105,12 +1134,13 @@ static void PlayArea(void)
 	//
 	// CMR7: replace the old ~500ms 30-frame pre-roll with D_init duplicate input packets.
 	// The client banks D_init REAL packets in the host's per-client queue so the very first
-	// consumed frame is real (wired seeds 2, WiFi seeds 6); each duplicate increments
-	// gClientSendCounter[me]. The host seeds its per-client adaptive depth to match.
+	// consumed tick is real (wired seeds 2 frames' worth, WiFi 6, in race ticks); each
+	// duplicate increments gClientSendCounter[me]. The host seeds its per-client adaptive
+	// depth to match.
 	//
 	if (gIsNetworkClient)
 	{
-		int dinit = (Net_GetConnectionHint() == 1) ? 6 : 2;
+		int dinit = (Net_GetConnectionHint() == 1) ? SIM_TICKS_FROM_60HZ(6) : SIM_TICKS_FROM_60HZ(2);
 		for (int i = 0; i < dinit; i++)
 			ClientSend_ControlInfoToHost();
 	}
@@ -1123,89 +1153,128 @@ static void PlayArea(void)
 
 	MakeFadeEvent(true);
 
-	
+		// Races simulate at the fixed SIM_TICK_HZ (simtick.h): each rendered frame runs the
+		// ticks the wall clock owes, then draws between the last two. A smoke run with
+		// --smoke-fixed-fps instead steps exactly once per rendered frame and draws that tick.
+
+	const Boolean oneTickPerFrame = gCommandLine.smokeFixedFPS && !gNetGameInProgress;
+
+	InterpolationReset();
+	RaceClock_Reset();
+
 	while(true)
 	{
-		uint64_t startTick = SDL_GetPerformanceCounter();
 		Boolean terrainUpdatedThisFrame = false;
+		float alpha = 1.0f;										// render interpolation: 1 = draw the latest tick as is
+
+		CalcFramesPerSecond();									// this frame's render rate, for animation done while drawing
+		const float renderFPS = gFramesPerSecond;
+		SetSimulationTickRate();								// every tick steps the fixed race dt
 
 		Net_Pump();						// Stage 1: drain non-blocking send rings (cheap no-op outside net games)
 		NetCheck_ConnectionTimeouts();	// CMR7 Stage 4: per-connection lastHeard badge/drop policy (no-op outside net games)
 
 		//
-		// 1. INPUT / NETWORK SYNC  +  2. SIMULATION
+		// 1. LOCAL INPUT
 		//
-		// Single-player and the host run exactly one sim step per render frame. The CMR7
-		// client is free-running (Stage 3): Net_Pump drains host packets into the ring, then
-		// it consumes up to gClientCatchUpMax this frame, stepping the sim once per applied
-		// packet (each replays its own host dt for a bit-identical trajectory). An empty ring
-		// holds the simulation; already-loaded terrain is retained separately before rendering.
+		// Read once per rendered frame. Held controls apply to every tick the frame runs;
+		// presses are latched until exactly one tick (ApplyLocalInputEdgesForTick) or, on a
+		// client, one uplink packet takes them, so none fires twice or is lost on a frame
+		// that runs several ticks or none.
+		//
+		ReadKeyboard();
+		GetLocalKeyState();
+		schedulePause = GetNewNeedStateAnyP(kNeed_UIPause);
+
+		//
+		// 2. SIMULATION
+		//
+		// Single player and the host run the ticks the race clock owes (at most
+		// SIM_MAX_TICKS_PER_FRAME; a machine that can't keep up slows the race down). The
+		// CMR7 client is free-running (Stage 3): Net_Pump drains host packets into the ring,
+		// then it plays as many as its own race clock owes plus a bounded catch-up, stepping
+		// the sim once per applied packet (each replays the host's tick dt for a bit-identical
+		// trajectory). An empty ring holds the simulation; already-loaded terrain is retained
+		// separately before rendering.
 		//
 		if (!gNetGameInProgress)
 		{
-			ReadKeyboard();									// read local keys
-			GetLocalKeyState();								// build a control state bitfield
-			schedulePause = GetNewNeedStateAnyP(kNeed_UIPause);
+			Boolean playerFinished = false;
+			int ticks = oneTickPerFrame ? 1 : RaceClock_TicksDue();
 
-			StepGameSimulation(true);
-			terrainUpdatedThisFrame = true;
+			for (int t = 0; t < ticks && !IsGameSimulationComplete() && SmokeTicksLeft() > 0; t++)
+			{
+				ApplyLocalInputEdgesForTick();
+				StepGameSimulation(true);
+				terrainUpdatedThisFrame = true;
 
-			if (gRaceMetricsEnabled && !gNoCarControls)			// smoke soak: sample each step once racing starts
-				SampleRaceMetrics(gPlayerInfo, gNumTotalPlayers, gNumCheckpoints, gFramesPerSecondFrac);
-			if (gCommandLine.smokeUntilFinish && gTrackCompleted)	// smoke soak: stop as soon as player 1 finishes
+				if (gRaceMetricsEnabled && !gNoCarControls)			// smoke soak: sample each step once racing starts
+					SampleRaceMetrics(gPlayerInfo, gNumTotalPlayers, gNumCheckpoints, gFramesPerSecondFrac);
+				if (gCommandLine.smokeUntilFinish && gTrackCompleted)	// smoke soak: stop as soon as player 1 finishes
+				{
+					playerFinished = true;
+					break;
+				}
+			}
+
+			if (playerFinished)
 			{
 				SDL_Log("SMOKE: practice track %d player 1 finished after %u frames", gTrackNum + 1, (unsigned) gSimulationFrame);
 				ReportSmokeRaceMetrics("player1-finished");
 				gSmokeTestPassed = true;
 				break;
 			}
+
+			alpha = oneTickPerFrame ? 1.0f : RaceClock_Alpha();
 		}
 		else if (gIsNetworkClient)
 		{
 			Net_Pump();										// flush send rings + drain host packets into the ring
 
-			terrainUpdatedThisFrame = AdvanceClientSimulation(true);
-
+			int maxSteps = GAME_MIN(gClientCatchUpMax, SmokeTicksLeft());
+			terrainUpdatedThisFrame = AdvanceClientSimulationOnClock(true, maxSteps, &alpha) > 0;
 		}
 		else
 		{
-			// CMR7 host frame: drain client inputs (non-blocking), resolve THIS frame's
-			// per-client input (substitute/coalesce — the host NEVER waits on a radio), then
-			// broadcast — all before simulation.
-			Net_Pump();
-			Host_ConsumeClientInputs();
-			HostSend_ControlInfoToClients();
+			int ticks = RaceClock_TicksDue();
 
-			StepGameSimulation(true);
-			terrainUpdatedThisFrame = true;
+			for (int t = 0; t < ticks && gIsNetworkHost && gNetGameInProgress
+				&& !IsGameSimulationComplete() && SmokeTicksLeft() > 0; t++)
+			{
+				// CMR7 host tick: drain client inputs (non-blocking), resolve THIS tick's
+				// per-client input (substitute/coalesce — the host NEVER waits on a radio), then
+				// broadcast — all before simulation.
+				Net_Pump();
+				Host_ConsumeClientInputs();
+				ApplyLocalInputEdgesForTick();
+				HostSend_ControlInfoToClients();
+
+				StepGameSimulation(true);
+				terrainUpdatedThisFrame = true;
+			}
+
+			alpha = RaceClock_Alpha();
 		}
 
 
 		//
-		// 3. READ LOCAL INPUT (For NEXT frame) / SEND CLIENT INPUT
+		// 3. SEND CLIENT INPUT / HOST PAUSE REQUEST
 		//
 		if (IsGameSimulationComplete())
 			break;
 
 		if (gNetGameInProgress)
 		{
-			schedulePause = false;
-
 			if (gIsNetworkClient)
 			{
-				// CMR7 (G1): wall-clock-paced sampler — the uplink cadence is decoupled from
-				// host-packet receipt, so a downlink stall never silences the uplink. It reads
-				// local input and sends one (or a small catch-up burst of) input packet(s).
+				// CMR7 (G1): wall-clock-paced uplink, one input packet per race tick, decoupled
+				// from host-packet receipt so a downlink stall never silences the uplink.
 				SampleAndSendLocalInput(&schedulePause);
 				Net_Pump();									// flush the just-enqueued input packets
 			}
 			else
 			{
-				// Host reads its own input here for the NEXT frame (~1F latency preserved).
-				ReadKeyboard();
-				GetLocalKeyState();
-				if (GetNewNeedStateAnyP(kNeed_UIPause))
-					schedulePause = true;
+				// The host's pause request goes out with its next tick (~1 tick latency, as before).
 				gPlayerInfo[gMyNetworkPlayerNum].net.pauseState = schedulePause;
 			}
 		}
@@ -1215,40 +1284,28 @@ static void PlayArea(void)
 		// 4. RENDER
 		//
 		// DrawTerrain clears each supertile's USED_THIS_FRAME bit after drawing. A
-		// client hold frame has no simulation step to set those bits again, so retain
-		// the already-loaded geometry without advancing simulation or item streaming.
+		// frame that ran no tick (a client hold, or a display faster than the tick) has no
+		// simulation step to set those bits again, so retain the already-loaded geometry
+		// without advancing simulation or item streaming.
 		if (!terrainUpdatedThisFrame)
 			KeepTerrainAliveForRender();
 
+		// Drawing animates at the rendered frame rate, and draws objects and cameras
+		// between the last two ticks; the simulation's own state is back right after.
+		gFramesPerSecond = renderFPS;
+		gFramesPerSecondFrac = 1.0f / renderFPS;
+		InterpolationBeginDraw(alpha);
 		OGL_DrawScene(DrawTerrain);
+		InterpolationEndDraw();
+		SetSimulationTickRate();
 
 		if (gCommandLine.smokeTestFrames && UpdateSmokeTestFrame())
 			break;
 
-		//
-		// 5. FPS CAP (LCD SYNC - NETWORK GAMES ONLY)
-		//
-		if (gNetGameInProgress && gTargetFPS > 0)
-		{
-			uint64_t now = SDL_GetPerformanceCounter();
-			uint64_t freq = SDL_GetPerformanceFrequency();
-			double targetSecs = 1.0 / (double)gTargetFPS;
-			double elapsedSecs = (double)(now - startTick) / (double)freq;
-			
-			while (elapsedSecs < targetSecs)
-			{
-				if ((targetSecs - elapsedSecs) > 0.002) // Sleep if > 2ms remaining
-					SDL_Delay(1);
-				
-				now = SDL_GetPerformanceCounter();
-				elapsedSecs = (double)(now - startTick) / (double)freq;
-			}
-		}
-
-
 			// CMR7: the end-of-frame blocking HostReceive_ControlInfoFromClients() is DELETED.
-			// Host input intake now happens at top-of-frame via Net_Pump + Host_ConsumeClientInputs,
-			// so the host never blocks on any client's radio.
+			// Host input intake now happens at top-of-tick via Net_Pump + Host_ConsumeClientInputs,
+			// so the host never blocks on any client's radio. CMR9: nor does any peer pace its
+			// frames to the slowest display any more; each renders at its own rate.
 
 
 			/**************/
@@ -1261,6 +1318,7 @@ static void PlayArea(void)
 		{
 			DoPaused();
 			schedulePause = false; // Prevent second pause invocation later in this frame
+			ResumeRaceClockAfterPause();
 		}
 
 			/* CHECK CHEATS */
@@ -1278,15 +1336,8 @@ static void PlayArea(void)
 
 			DoPaused();
 			schedulePause = false;
-
-			gPlayerInfo[gMyNetworkPlayerNum].net.pauseState = 0;
+			ResumeRaceClockAfterPause();
 		}
-
-			/* UPDATE FRAMERATE AND SIM FRAME */
-
-		if (!gIsNetworkClient)						// clients dont need to calc frame rate since its passed to them from host.
-			CalcFramesPerSecond();
-
 
 
 				/* SEE IF TRACK IS COMPLETED */
@@ -1304,7 +1355,7 @@ static void PlayArea(void)
 			if (IsAnyNewInput())											// stop SRD if any key is pressed
 				break;
 
-			gSelfRunningDemoTimer -= gFramesPerSecondFrac;
+			gSelfRunningDemoTimer -= 1.0f / renderFPS;
 			if (gSelfRunningDemoTimer <= 0.0f)							// or stop of timer runs out
 			{
 				break;
