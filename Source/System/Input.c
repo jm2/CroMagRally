@@ -52,6 +52,11 @@ static void CloseGamepad(int gamepadSlot);
 static TouchControllerState gTouchState;
 static TouchLayout gTouchLayout;
 static bool gTouchLayoutValid = false;
+static float gTouchLayoutLastW = 0.0f;
+static float gTouchLayoutLastH = 0.0f;
+static TouchSafeInsets gTouchLayoutLastInsets = {0};
+static TouchContext gTouchLayoutLastContext = kTouchContext_Menu;
+static TouchConfig gTouchLayoutLastConfig = {0};
 static KeyState gTouchNeedStates[NUM_CONTROL_NEEDS];
 static float gTouchNeedAnalog[NUM_CONTROL_NEEDS];
 
@@ -62,8 +67,14 @@ static const char *GetSmokeTouchPreviewMode(void) {
   if (gCommandLine.smokeTestFrames <= 0) {
     return NULL;
   }
-  const char *preview = SDL_getenv("CMR_SMOKE_TOUCH_PREVIEW");
-  return (preview && preview[0]) ? preview : NULL;
+  static bool sChecked = false;
+  static const char *sPreview = NULL;
+  if (!sChecked) {
+    const char *preview = SDL_getenv("CMR_SMOKE_TOUCH_PREVIEW");
+    sPreview = (preview && preview[0]) ? preview : NULL;
+    sChecked = true;
+  }
+  return sPreview;
 }
 
 static TouchConfig GetCurrentTouchConfig(void) {
@@ -148,9 +159,29 @@ static void RefreshTouchLayout(void) {
     }
   }
   TouchSafeInsets insets = GetTouchSafeInsets();
+  TouchContext context = GetCurrentTouchContext();
   TouchConfig cfg = GetCurrentTouchConfig();
-  TouchControls_ComputeLayout(lw, lh, &insets, GetCurrentTouchContext(), &cfg,
-                              &gTouchLayout);
+  if (gTouchLayoutValid &&
+      lw == gTouchLayoutLastW &&
+      lh == gTouchLayoutLastH &&
+      insets.left == gTouchLayoutLastInsets.left &&
+      insets.right == gTouchLayoutLastInsets.right &&
+      insets.top == gTouchLayoutLastInsets.top &&
+      insets.bottom == gTouchLayoutLastInsets.bottom &&
+      context == gTouchLayoutLastContext &&
+      cfg.overlayMode == gTouchLayoutLastConfig.overlayMode &&
+      cfg.racingLayout == gTouchLayoutLastConfig.racingLayout &&
+      cfg.autoGas == gTouchLayoutLastConfig.autoGas &&
+      cfg.opacity == gTouchLayoutLastConfig.opacity &&
+      cfg.scale == gTouchLayoutLastConfig.scale) {
+    return;
+  }
+  TouchControls_ComputeLayout(lw, lh, &insets, context, &cfg, &gTouchLayout);
+  gTouchLayoutLastW = lw;
+  gTouchLayoutLastH = lh;
+  gTouchLayoutLastInsets = insets;
+  gTouchLayoutLastContext = context;
+  gTouchLayoutLastConfig = cfg;
   gTouchLayoutValid = true;
 }
 
@@ -174,9 +205,11 @@ Boolean IsTouchControlsVisible(void) {
   return false;
 #else
   TouchConfig cfg = GetCurrentTouchConfig();
-  return gTouchState.visible && !gUserPrefersGamepad &&
-         cfg.overlayMode != kTouchOverlayMode_Off &&
-         !gIsSelfRunningDemo;
+  if (cfg.overlayMode == kTouchOverlayMode_Off &&
+      GetCurrentTouchContext() != kTouchContext_Menu) {
+    return false;
+  }
+  return gTouchState.visible && !gUserPrefersGamepad && !gIsSelfRunningDemo;
 #endif
 }
 

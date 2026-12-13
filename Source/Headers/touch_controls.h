@@ -20,7 +20,7 @@ extern "C" {
 
 typedef enum {
   kTouchOverlayMode_Auto = 0, // Hidden on boot; appears only on direct touchscreen press, hides on other devices
-  kTouchOverlayMode_Off = 1,  // Permanently disabled
+  kTouchOverlayMode_Off = 1,  // Racing overlay disabled; Menu-context direct touches stay enabled so touch-only devices cannot be stranded
   NUM_TOUCH_OVERLAY_MODES
 } TouchOverlayMode;
 
@@ -133,6 +133,7 @@ typedef struct {
   float normX;
   float normY;
   bool active;
+  bool showOnly; // Finger revealed a hidden overlay; ignored for button hits until lifted
   int ghostFrames;
 } TouchFingerSlot;
 

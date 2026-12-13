@@ -400,7 +400,11 @@ bool TouchControls_HandleFingerDown(TouchControllerState *state,
                                     float normY) {
   if (!state)
     return false;
-  if (config && config->overlayMode == kTouchOverlayMode_Off)
+  // In Off mode, suppress the racing overlay while keeping Menu-context direct
+  // touches enabled so touch-only phones/tablets can never be stranded in menus
+  // or splash screens with no way back to Settings.
+  if (config && config->overlayMode == kTouchOverlayMode_Off &&
+      (!layout || layout->context != kTouchContext_Menu))
     return false;
   if (!TouchControls_IsDirectTouchDeviceAllowed(touchID, deviceType, deviceName))
     return false;
@@ -436,6 +440,7 @@ bool TouchControls_HandleFingerDown(TouchControllerState *state,
     state->fingers[slot].normX = normX;
     state->fingers[slot].normY = normY;
     state->fingers[slot].active = true;
+    state->fingers[slot].showOnly = !wasVisible;
     state->fingers[slot].ghostFrames = 0;
 
     if (layout) {
@@ -447,8 +452,13 @@ bool TouchControls_HandleFingerDown(TouchControllerState *state,
       if (!ownsStick) {
         ownsStick = TryClaimStick(state, layout, touchID, fingerID, lx, ly);
       }
-      if (!ownsStick) {
+      if (ownsStick) {
+        // Steering immediately on the revealing touch is desirable.
+        state->fingers[slot].showOnly = false;
+      } else if (!state->fingers[slot].showOnly) {
         // Latch button hit so same-frame FINGER_DOWN + FINGER_UP taps register.
+        // Skip when this touch only revealed a hidden overlay so invisible
+        // buttons underneath are not accidentally pressed.
         TouchControlId ctrl = HitTestButton(layout, lx, ly);
         if (ctrl != kTouchControl_None) {
           state->latchedControlPressed[ctrl] = true;
@@ -479,8 +489,8 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
       state->fingers[i].normX = normX;
       state->fingers[i].normY = normY;
       state->fingers[i].ghostFrames = 0;
-      if (layout && !state->stickFingerActive && layout->stick.enabled &&
-          !layout->stick.floating) {
+      if (!state->fingers[i].showOnly && layout && !state->stickFingerActive &&
+          layout->stick.enabled && !layout->stick.floating) {
         float lx = 0.0f, ly = 0.0f;
         NormToLogical(layout, normX, normY, &lx, &ly);
         TryClaimStick(state, layout, touchID, fingerID, lx, ly);
@@ -499,6 +509,7 @@ void TouchControls_HandleFingerUp(TouchControllerState *state,
     if (state->fingers[i].active && state->fingers[i].touchId == touchID &&
         state->fingers[i].id == fingerID) {
       state->fingers[i].active = false;
+      state->fingers[i].showOnly = false;
       state->fingers[i].touchId = 0;
       state->fingers[i].id = 0;
       state->fingers[i].ghostFrames = 0;
@@ -550,6 +561,7 @@ void TouchControls_PruneMissingFingers(TouchControllerState *state,
         SDL_TouchID deadTouchId = state->fingers[i].touchId;
         SDL_FingerID deadId = state->fingers[i].id;
         state->fingers[i].active = false;
+        state->fingers[i].showOnly = false;
         state->fingers[i].touchId = 0;
         state->fingers[i].id = 0;
         state->fingers[i].ghostFrames = 0;
@@ -570,8 +582,10 @@ void TouchControls_Evaluate(TouchControllerState *state,
   if (!state || !layout)
     return;
 
-  if (config && config->overlayMode == kTouchOverlayMode_Off) {
+  if (config && config->overlayMode == kTouchOverlayMode_Off &&
+      layout->context != kTouchContext_Menu) {
     TouchControls_Hide(state);
+    state->lastContext = layout->context;
     return;
   }
 
@@ -617,7 +631,7 @@ void TouchControls_Evaluate(TouchControllerState *state,
   float rawStickY = 0.0f;
 
   for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
-    if (!state->fingers[i].active)
+    if (!state->fingers[i].active || state->fingers[i].showOnly)
       continue;
 
     float lx = 0.0f, ly = 0.0f;

@@ -86,7 +86,7 @@ typedef struct
 
 			/* ADDED IN V3 */
 
-	Byte	touchOverlayMode;			// TouchOverlayMode: Auto (direct touchscreen only) or Off
+	Byte	touchOverlayMode;			// TouchOverlayMode: Auto (direct touchscreen only) or Off (no racing overlay; menu touch kept)
 	Byte	touchRacingLayout;			// TouchRacingLayout: Wheel Stick, Floating Stick, or Arrows
 	Boolean	touchAutoGas;				// Auto-accelerate during touch racing unless Brake/Reverse is held
 	Byte	touchOpacity;				// TouchOpacityLevel: Low, Medium, or High
