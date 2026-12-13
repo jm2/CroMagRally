@@ -11,6 +11,7 @@ set -e
 #   ANGLE_IOS_DIR          optional local path to extracted   (default: auto-download)
 #                          angle-ios release directory
 #   IOS_DEPLOYMENT_TARGET  override minimum iOS version       (default: 13.0)
+#   IOS_SIM_ARCHS          override simulator architectures   (default: host arch)
 
 ANGLE_IOS_REPO="jm2/angle-ios"
 ANGLE_IOS_TAG="angle-2026-12-11-f324db16"
@@ -38,8 +39,9 @@ if [ "$TARGET" == "device" ]; then
 else
     BUILD_DIR="build-ios-simulator"
     SDK="iphonesimulator"
-    # Build for both Intel and Apple Silicon Macs
-    ARCHS="x86_64;arm64"
+    # Default to the host architecture for faster local/CI simulator builds;
+    # set IOS_SIM_ARCHS="x86_64;arm64" to build a universal simulator bundle.
+    ARCHS="${IOS_SIM_ARCHS:-$(uname -m)}"
     OUT_SUBDIR="Release-iphonesimulator"
 fi
 
@@ -111,6 +113,7 @@ cmake -G Xcode \
     -DSDL_OPENGLES=OFF \
     -DCMR_USE_IOS_ANGLE=ON \
     -DCMR_ANGLE_IOS_DIR="$RESOLVED_ANGLE_DIR" \
+    -DBUILD_TESTING=OFF \
     -DCMAKE_BUILD_TYPE=Release
 
 # Step 2: Build. CI sets CODE_SIGNING_ALLOWED=NO so a hosted runner with no Apple certs
@@ -149,10 +152,20 @@ if printf '%s\n' "$OTOOL_DEPS" | grep -q 'OpenGLES.framework'; then
     printf '%s\n' "$OTOOL_DEPS" >&2
     exit 1
 fi
-echo "Verified ANGLE Metal linkage (libEGL + libGLESv2 embedded, OpenGLES.framework absent)."
+if [ -e "$APP_BUNDLE/CroMagRally.icns" ]; then
+    echo "Error: Desktop macOS CroMagRally.icns should not be bundled in iOS app!" >&2
+    exit 1
+fi
+DSYM_BUNDLE="$BUILD_DIR/$OUT_SUBDIR/CroMagRally.app.dSYM"
+if [ ! -s "$DSYM_BUNDLE/Contents/Resources/DWARF/CroMagRally" ]; then
+    echo "Error: Expected non-empty dSYM bundle at $DSYM_BUNDLE" >&2
+    exit 1
+fi
+echo "Verified ANGLE Metal linkage (libEGL + libGLESv2 embedded, OpenGLES.framework absent, dSYM generated)."
 
 # Step 3 (optional): wrap the .app in the conventional Payload/ layout as an UNSIGNED .ipa
-# for sideload/re-sign tools (AltStore / Sideloadly). Device target only.
+# for sideload/re-sign tools (AltStore / Sideloadly), and archive the sibling .dSYM for
+# crash symbolication. Device target only.
 if [ "${PACKAGE:-0}" == "1" ] && [ "$TARGET" == "device" ]; then
     GAME_VERSION=$(sed -n 's/^GAME_VERSION=//p' version.properties)
     if [ -z "$GAME_VERSION" ]; then
@@ -160,13 +173,16 @@ if [ "${PACKAGE:-0}" == "1" ] && [ "$TARGET" == "device" ]; then
         exit 1
     fi
     IPA="CroMagRally-${GAME_VERSION}-ios-unsigned.ipa"
+    DSYM_ZIP_ABS="$PWD/CroMagRally-${GAME_VERSION}-ios-dSYM.zip"
     echo "=== Packaging $IPA (UNSIGNED; re-sign with AltStore/Sideloadly to install) ==="
-    rm -rf Payload "$IPA"
+    rm -rf Payload "$IPA" "$DSYM_ZIP_ABS"
     mkdir -p Payload
     cp -R "$APP_BUNDLE" Payload/
     zip -qry "$IPA" Payload
     rm -rf Payload
+    ( cd "$BUILD_DIR/$OUT_SUBDIR" && zip -qry "$DSYM_ZIP_ABS" CroMagRally.app.dSYM )
     echo "Unsigned IPA: $IPA"
+    echo "iOS dSYM archive: $(basename "$DSYM_ZIP_ABS")"
 elif [ "$TARGET" == "simulator" ]; then
     echo "App bundle: $APP_BUNDLE"
     echo ""
