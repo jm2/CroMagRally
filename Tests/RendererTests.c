@@ -243,12 +243,69 @@ static void TestTextureConversion(void) {
                                    true, ramp8, ramp5, out));
 }
 
+// The 16-bit terrain path must hold exactly the texels the RGBA8 path produced:
+// expanding each 5551 channel back to 8 bits must reproduce the RGBA8 output
+// for every possible 1555 input, with and without gamma, opaque or not.
+static void TestTexture1555To5551MatchesRGBA8(void) {
+  uint8_t ramp8[256];
+  uint16_t ramp5[32];
+  float rampF[256];
+  OGL_InitGammaTables(ramp8, ramp5, rampF, 1.5);
+
+  enum { kCount = 65536 };
+  uint16_t *src = (uint16_t *)malloc(kCount * sizeof(uint16_t));
+  uint16_t *packed = (uint16_t *)malloc(kCount * sizeof(uint16_t));
+  uint8_t *rgba8 = (uint8_t *)malloc(kCount * 4);
+  CHECK(src && packed && rgba8);
+  for (int i = 0; i < kCount; i++)
+    src[i] = (uint16_t)i;
+
+  const GLint destFormats[2] = {GL_RGB, GL_RGBA};
+  for (int d = 0; d < 2; d++) {
+    for (int gammaOff = 0; gammaOff <= 1; gammaOff++) {
+      // 256 x 256 exercises the multi-row path as well.
+      CHECK(OGL_ConvertTexture1555ToRGBA5551(src, 256, 256, destFormats[d],
+                                             gammaOff != 0, ramp5, packed));
+      CHECK(OGL_ConvertTextureToRGBA8(src, 256, 256, GL_BGRA, destFormats[d],
+                                      GL_UNSIGNED_SHORT_1_5_5_5_REV,
+                                      gammaOff != 0, ramp8, ramp5, rgba8));
+      for (int i = 0; i < kCount; i++) {
+        uint16_t q = packed[i];
+        uint16_t r5 = (q >> 11) & 0x1F;
+        uint16_t g5 = (q >> 6) & 0x1F;
+        uint16_t b5 = (q >> 1) & 0x1F;
+        CHECK(rgba8[i * 4 + 0] == (uint8_t)((r5 << 3) | (r5 >> 2)));
+        CHECK(rgba8[i * 4 + 1] == (uint8_t)((g5 << 3) | (g5 >> 2)));
+        CHECK(rgba8[i * 4 + 2] == (uint8_t)((b5 << 3) | (b5 >> 2)));
+        CHECK(rgba8[i * 4 + 3] == ((q & 1) ? 255 : 0));
+      }
+    }
+  }
+
+  // Opaque destinations force alpha on even when the source alpha bit is 0.
+  uint16_t clear = 0x7FFF;
+  uint16_t out = 0;
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(&clear, 1, 1, GL_RGB, true, ramp5,
+                                         &out));
+  CHECK(out == 0xFFFF);
+  CHECK(OGL_ConvertTexture1555ToRGBA5551(&clear, 1, 1, GL_RGBA, true, ramp5,
+                                         &out));
+  CHECK(out == 0xFFFE);
+  CHECK(!OGL_ConvertTexture1555ToRGBA5551(NULL, 1, 1, GL_RGB, true, ramp5,
+                                          &out));
+
+  free(src);
+  free(packed);
+  free(rgba8);
+}
+
 int main(void) {
   TestOrthoMatrix();
   TestMatrixPostMultiplyOrder();
   TestNormalMatrix();
   TestLightDirectionTransform();
   TestTextureConversion();
+  TestTexture1555To5551MatchesRGBA8();
   printf("PASS: RendererTests\n");
   return 0;
 }

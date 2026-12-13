@@ -42,6 +42,16 @@ bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
                                const uint16_t gammaRamp5[32],
                                uint8_t *dstRGBA8);
 
+// Convert packed ARGB 1555 (GL_BGRA / GL_UNSIGNED_SHORT_1_5_5_5_REV, the
+// terrain supertile format) to GL_UNSIGNED_SHORT_5_5_5_1 for a GL_RGB5_A1
+// texture. The 5-bit gamma ramp keeps every channel in 5 bits, so this holds
+// exactly the same data as OGL_ConvertTextureToRGBA8 at half the size.
+bool OGL_ConvertTexture1555ToRGBA5551(const void *srcPixels, int width,
+                                      int height, GLint destFormat,
+                                      bool noGammaFix,
+                                      const uint16_t gammaRamp5[32],
+                                      uint16_t *dstRGBA5551);
+
 #ifdef __cplusplus
 }
 #endif

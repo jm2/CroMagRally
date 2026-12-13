@@ -1411,19 +1411,33 @@ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
   if (!imageMemory || width <= 0 || height <= 0)
     DoFatalAlert("OGL_TextureMap_Load: invalid texture parameters!");
 
-  uint64_t rgbaBytes = (uint64_t)width * (uint64_t)height * 4u;
-  if (rgbaBytes > (uint64_t)INT32_MAX)
+  // Packed 1555 sources (terrain supertiles, about 40-50% of a track's texels)
+  // stay 16-bit: the gamma ramp works in 5-bit space, so GL_RGB5_A1 holds the
+  // same data as RGBA8 at half the memory and sampling bandwidth.
+  const bool packed16 =
+      (dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV && srcFormat == GL_BGRA);
+  const uint64_t bytesPerPixel = packed16 ? 2u : 4u;
+
+  uint64_t pixelBytes = (uint64_t)width * (uint64_t)height * bytesPerPixel;
+  if (pixelBytes > (uint64_t)INT32_MAX)
     DoFatalAlert("OGL_TextureMap_Load: texture dimensions overflow!");
 
-  uint8_t *rgba8 = (uint8_t *)SDL_malloc((size_t)rgbaBytes);
-  if (!rgba8)
+  void *pixels = SDL_malloc((size_t)pixelBytes);
+  if (!pixels)
     DoFatalAlert("OGL_TextureMap_Load: out of memory!");
 
   bool noGamma = (gLoadTextureFlags & kLoadTextureFlags_NoGammaFix) != 0;
-  if (!OGL_ConvertTextureToRGBA8(imageMemory, width, height, srcFormat,
-                                 destFormat, dataType, noGamma, gGammaRamp8,
-                                 gGammaRamp5, rgba8)) {
-    SDL_free(rgba8);
+  bool converted =
+      packed16
+          ? OGL_ConvertTexture1555ToRGBA5551(imageMemory, width, height,
+                                             destFormat, noGamma, gGammaRamp5,
+                                             (uint16_t *)pixels)
+          : OGL_ConvertTextureToRGBA8(imageMemory, width, height, srcFormat,
+                                      destFormat, dataType, noGamma,
+                                      gGammaRamp8, gGammaRamp5,
+                                      (uint8_t *)pixels);
+  if (!converted) {
+    SDL_free(pixels);
     DoFatalAlert("OGL_TextureMap_Load: unsupported format 0x%x / type 0x%x",
                  srcFormat, dataType);
   }
@@ -1432,7 +1446,7 @@ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
 
   glGenTextures(1, &textureName);
   if (OGL_CheckError()) {
-    SDL_free(rgba8);
+    SDL_free(pixels);
     DoFatalAlert("OGL_TextureMap_Load: glGenTextures failed!");
   }
 
@@ -1442,7 +1456,7 @@ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
   glBindTexture(GL_TEXTURE_2D, textureName);
   gBoundTexture = textureName;
   if (OGL_CheckError()) {
-    SDL_free(rgba8);
+    SDL_free(pixels);
     DoFatalAlert("OGL_TextureMap_Load: glBindTexture failed!");
   }
 
@@ -1461,18 +1475,20 @@ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  // Sized formats valid in both ES 3.0 and Core GL 3.3+.
+  glPixelStorei(GL_UNPACK_ALIGNMENT, packed16 ? 2 : 4);
   glTexImage2D(GL_TEXTURE_2D,
-               0,                // mipmap level
-               GL_RGBA8,         // ES 3.0 & Core GL sized internal format
-               width,            // width in pixels
-               height,           // height in pixels
-               0,                // border
-               GL_RGBA,          // upload format
-               GL_UNSIGNED_BYTE, // upload type
-               rgba8);           // converted RGBA8 pixels
+               0,                                   // mipmap level
+               packed16 ? GL_RGB5_A1 : GL_RGBA8,    // internal format
+               width,                               // width in pixels
+               height,                              // height in pixels
+               0,                                   // border
+               GL_RGBA,                             // upload format
+               packed16 ? GL_UNSIGNED_SHORT_5_5_5_1 // upload type
+                        : GL_UNSIGNED_BYTE,
+               pixels);                             // converted pixels
 
-  SDL_free(rgba8);
+  SDL_free(pixels);
 
   if (OGL_CheckError())
     DoFatalAlert("OGL_TextureMap_Load: glTexImage2D failed!");
