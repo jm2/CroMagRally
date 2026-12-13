@@ -301,10 +301,13 @@ typedef struct {
 
 void OGL_Boot(void);
 void OGL_Shutdown(void);
+void OGL_OnAppWillEnterBackground(void);
+void OGL_OnAppDidEnterForeground(void);
 void OGL_NewViewDef(OGLSetupInputType *viewDef);
 void OGL_SetupGameView(OGLSetupInputType *setupDefPtr);
 void OGL_DisposeGameView(void);
 int OGL_GetMonitorRefreshRate(void);
+void OGL_SetTargetFrameRate(int hz);
 void OGL_DrawScene(void (*drawRoutine)(void));
 void OGL_Camera_SetPlacementAndUpdateMatrices(int camNum);
 void OGL_MoveCameraFromTo(float fromDX, float fromDY, float fromDZ, float toDX,

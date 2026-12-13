@@ -186,6 +186,11 @@ void InitDefaultPrefs(void)
 	gGamePrefs.sfxVolumePercent		= 60;			// the predefined values allowed in the settings menu
 	gGamePrefs.cpuFill				= false;		// multiplayer races are humans only unless asked
 	gGamePrefs.playerLimit			= PLAYER_LIMIT_ORIGINAL;	// the original game's 6 cars unless asked
+	gGamePrefs.touchOverlayMode		= kTouchOverlayMode_Auto;
+	gGamePrefs.touchRacingLayout	= kTouchRacingLayout_WheelStick;
+	gGamePrefs.touchAutoGas			= false;
+	gGamePrefs.touchOpacity			= kTouchOpacity_High;
+	gGamePrefs.touchScale			= TouchControls_GetDefaultScale();
 
 	SDL_memcpy(&gGamePrefs.bindings, kDefaultInputBindings, sizeof(kDefaultInputBindings));
 }
@@ -1084,6 +1089,7 @@ static void ResumeRaceClockAfterPause(void)
 static void PlayArea(void)
 {
 	Boolean schedulePause = false;
+	ConsumePendingBackgroundPause(); // Drop any stale background flag from loading/menus
 
 	gSmokeTicksPending = gCommandLine.smokeTestFrames > 0;
 	gSmokeHostLingerDeadline = 0;
@@ -1109,6 +1115,10 @@ static void PlayArea(void)
 			EndNetworkGame();
 			return;
 		}
+
+		// Pin ProMotion display link to the negotiated lockstep rate for even pacing.
+		if (gTargetFPS > 0)
+			OGL_SetTargetFrameRate(gTargetFPS);
 	}
 
 
@@ -1184,7 +1194,10 @@ static void PlayArea(void)
 		//
 		ReadKeyboard();
 		GetLocalKeyState();
-		schedulePause = GetNewNeedStateAnyP(kNeed_UIPause);
+		Boolean bgPause = ConsumePendingBackgroundPause();		// local races only: the app went to the background
+		schedulePause = bgPause || GetNewNeedStateAnyP(kNeed_UIPause);
+		if (bgPause && !gNetGameInProgress)
+			RaceClock_Reset();									// don't catch up the suspended time: step once, then pause
 
 		//
 		// 2. SIMULATION
@@ -1364,6 +1377,7 @@ static void PlayArea(void)
 	}
 
 	gIsInGame = false;
+	OGL_SetTargetFrameRate(0);
 
 	const Boolean localRace = gGameMode == GAME_MODE_PRACTICE
 		|| (gGameMode == GAME_MODE_MULTIPLAYERRACE && !gNetGameInProgress);

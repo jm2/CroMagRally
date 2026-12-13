@@ -837,10 +837,17 @@ void DrawTerrain(void) {
   if (gCurrentSplitScreenPane !=
       gNumSplitScreenPanes -
           1) // if splitscreen, then don't do this until done with last player
-    goto dont_prep_grid;
+    return;
 
-  for (r = 0; r < gNumSuperTilesDeep; r++) {
-    for (c = 0; c < gNumSuperTilesWide; c++) {
+  ReleaseUnusedSuperTiles();
+}
+
+void ReleaseUnusedSuperTiles(void) {
+  if (!gSuperTileStatusGrid)
+    return;
+
+  for (int r = 0; r < gNumSuperTilesDeep; r++) {
+    for (int c = 0; c < gNumSuperTilesWide; c++) {
       /* IF THIS SUPERTILE WAS NOT USED BUT IS DEFINED, THEN FREE IT */
 
       if (gSuperTileStatusGrid[r][c].statusFlags &
@@ -861,7 +868,6 @@ void DrawTerrain(void) {
           ~SUPERTILE_IS_USED_THIS_FRAME; // clear the isUsed bit
     }
   }
-dont_prep_grid:;
 }
 
 #pragma mark -

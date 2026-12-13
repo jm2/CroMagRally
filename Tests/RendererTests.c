@@ -336,6 +336,53 @@ static void TestCameraInterpolation(void) {
   CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
 }
 
+static void TestAchievedRefreshRate(void) {
+  // ProMotion 120 Hz running smoothly (minor swap jitter still reports 120)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 118) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 119, 119) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 121, 120) == 120);
+
+  // ProMotion 120 Hz in Low Power Mode / Limit Frame Rate (CADisplayLink grants 60)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 60, 60) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 59, 59) == 60);
+
+  // ProMotion 120 Hz device sustaining only 60 FPS (e.g. capped or throttled)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 60) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 58) == 60);
+
+  // ProMotion 120 Hz device granted 80 Hz
+  CHECK(OGL_SelectAchievedRefreshRate(120, 80, 80) == 80);
+
+  // Closely-spaced 72 / 75 / 80 Hz granted cadences snap to the nearest tier
+  CHECK(OGL_SelectAchievedRefreshRate(75, 75, 75) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(75, 74, 74) == 75);
+  CHECK(OGL_SelectAchievedRefreshRate(80, 78, 78) == 80);
+
+  // Sustained rates below the ~7% jitter band floor to an even divisor of the
+  // granted cadence (120 -> 60 -> 40 -> 30; 80 -> 40; 60 -> 30) so lockstep
+  // peers present evenly without irregular 1/2-refresh judder.
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 116) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 112) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 102) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 101) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 75) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 72) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 69) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 48) == 40);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 120, 35) == 30);
+  CHECK(OGL_SelectAchievedRefreshRate(120, 80, 50) == 40);
+  CHECK(OGL_SelectAchievedRefreshRate(60, 60, 40) == 30);
+
+  // Standard 60 Hz panel never reports above panel max
+  CHECK(OGL_SelectAchievedRefreshRate(60, 120, 120) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(60, 60, 60) == 60);
+
+  // Startup before samples arrive falls back to displayMaxHz (or 60)
+  CHECK(OGL_SelectAchievedRefreshRate(120, 0, 0) == 120);
+  CHECK(OGL_SelectAchievedRefreshRate(60, 0, 0) == 60);
+  CHECK(OGL_SelectAchievedRefreshRate(0, 0, 0) == 60);
+}
+
 int main(void) {
   TestOrthoMatrix();
   TestMatrixPostMultiplyOrder();
@@ -344,6 +391,7 @@ int main(void) {
   TestTextureConversion();
   TestTransformInterpolation();
   TestCameraInterpolation();
+  TestAchievedRefreshRate();
   printf("PASS: RendererTests\n");
   return 0;
 }

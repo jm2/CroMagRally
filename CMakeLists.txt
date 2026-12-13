@@ -79,6 +79,8 @@ unset(_sdl_static_default)
 
 option(SANITIZE "Build with asan/ubsan" OFF)
 option(CMR_USE_GLES3 "Use OpenGL ES 3.0 instead of desktop OpenGL (Linux)" OFF)
+option(CMR_USE_IOS_ANGLE "Use ANGLE (Metal backend) instead of Apple OpenGLES on iOS" ON)
+set(CMR_ANGLE_IOS_DIR "" CACHE PATH "Path to extracted angle-ios directory (libEGL.xcframework, libGLESv2.xcframework, include/)")
 set(CMR_MACOS_CODE_SIGN_IDENTITY "" CACHE STRING
 	"Code-signing identity for macOS release builds; leave empty for unsigned local builds")
 
@@ -134,7 +136,9 @@ endif()
 # Directory-scoped, so it propagates to the SDL subdirectory added below; a harmless
 # no-op for the static libs.
 if(ANDROID)
-	add_link_options("-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+	# Strip dead sections in both libCroMagRally.so and from-source libSDL3.so.
+	add_compile_options(-ffunction-sections -fdata-sections)
+	add_link_options("-Wl,--gc-sections" "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 endif()
 
 #------------------------------------------------------------------------------
@@ -163,8 +167,61 @@ else()
 		set(SDL_SHARED ON CACHE BOOL "" FORCE)
 	endif()
 
+	if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		# Trim unused SDL3 subsystems on mobile to reduce compile time and binary size.
+		# Desktop keeps offscreen/dummy drivers for headless CI smoke tests.
+		set(SDL_GPU OFF CACHE BOOL "" FORCE)
+		set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+		set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
+		set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+		set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+		set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+		set(SDL_TRAY OFF CACHE BOOL "" FORCE)
+		set(SDL_POWER OFF CACHE BOOL "" FORCE)
+		set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
+		set(SDL_VIRTUAL_JOYSTICK OFF CACHE BOOL "" FORCE)
+		set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+		set(SDL_DUMMYAUDIO OFF CACHE BOOL "" FORCE)
+		set(SDL_DUMMYVIDEO OFF CACHE BOOL "" FORCE)
+		set(SDL_OFFSCREEN OFF CACHE BOOL "" FORCE)
+	endif()
+
+	if(ANDROID)
+		# AndroidBuild/ compiles the app-local SDL Java glue via Gradle; skip CMake's SDL3.jar.
+		set(SDL_ANDROID_JAR OFF CACHE BOOL "" FORCE)
+	endif()
+
+	if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+		if(CMR_USE_IOS_ANGLE)
+			# Prevent SDL3 from transitively linking Apple's OpenGLES.framework, which
+			# would shadow ANGLE's libGLESv2.framework gl* symbols at link time.
+			set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+		else()
+			set(SDL_OPENGLES ON CACHE BOOL "" FORCE)
+		endif()
+	endif()
+
+	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		# tvOS renders with Apple OpenGLES 3.0 directly, not Metal.
+		set(SDL_METAL OFF CACHE BOOL "" FORCE)
+	endif()
+
 	message("Building SDL3 from source: " ${CMR_SDL_SOURCE_DIR})
 	add_subdirectory("${CMR_SDL_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/extern/SDL3" EXCLUDE_FROM_ALL)
+
+	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		# SDL3's dep_option(SDL_OPENGLES ... "NOT TVOS") forces SDL_OPENGLES=OFF on
+		# tvOS even when requested, leaving UIKit's EAGL OpenGL ES 2/3 backend unbuilt.
+		# Re-enable SDL_VIDEO_OPENGL_ES2 via compile definition so UIKit_GL_CreateContext
+		# works on Apple TV. Note: generated SDL_build_config.h still reads
+		# "/* #undef SDL_VIDEO_OPENGL_ES2 */", which is a CMake #cmakedefine comment
+		# rather than a real #undef, so this PRIVATE compile definition takes effect.
+		foreach(_sdl_target SDL3-static SDL3-shared)
+			if(TARGET ${_sdl_target})
+				target_compile_definitions(${_sdl_target} PRIVATE SDL_VIDEO_OPENGL_ES2=1)
+			endif()
+		endforeach()
+	endif()
 
 	# SDL compiles every platform's backends; on Apple most of them preprocess to
 	# empty objects, and libtool warns about each one.
@@ -184,6 +241,19 @@ if(NOT DEFINED POMME_BUILD_TESTING)
 	endif()
 endif()
 add_subdirectory(extern/Pomme)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+	# Emit DWARF debug info for statically linked SDL3 and Pomme in Apple Release
+	# builds so the sibling CroMagRally.app.dSYM resolves file/line frames inside
+	# them too; the shipped binary remains stripped by DEPLOYMENT_POSTPROCESSING.
+	foreach(_apple_dep SDL3-static Pomme)
+		if(TARGET ${_apple_dep})
+			target_compile_options(${_apple_dep} PRIVATE $<$<CONFIG:Release>:-g>)
+			set_property(TARGET ${_apple_dep} PROPERTY
+				XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS[variant=Release] "YES")
+		endif()
+	endforeach()
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 	add_compile_definitions(__IOS__)
@@ -228,9 +298,24 @@ if(WIN32)
 	configure_file(${CMAKE_SOURCE_DIR}/packaging/win32.rc.in ${GAME_WINDOWS_RESOURCE} @ONLY)
 	list(APPEND GAME_SOURCES ${GAME_WINDOWS_RESOURCE})
 elseif(APPLE)
-	list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns)
-	set_source_files_properties(${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-	if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+		list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns)
+		set_source_files_properties(${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+	endif()
+	if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMR_USE_IOS_ANGLE)
+		if(NOT CMR_ANGLE_IOS_DIR)
+			message(FATAL_ERROR "CMR_USE_IOS_ANGLE=ON requires CMR_ANGLE_IOS_DIR pointing to an extracted angle-ios release (run ./build_ios.sh or pass -DCMR_ANGLE_IOS_DIR=...).")
+		endif()
+		get_filename_component(CMR_ANGLE_IOS_DIR "${CMR_ANGLE_IOS_DIR}" ABSOLUTE)
+		if(NOT EXISTS "${CMR_ANGLE_IOS_DIR}/include/EGL/egl.h"
+		   OR NOT EXISTS "${CMR_ANGLE_IOS_DIR}/libEGL.xcframework"
+		   OR NOT EXISTS "${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework")
+			message(FATAL_ERROR "Invalid CMR_ANGLE_IOS_DIR (${CMR_ANGLE_IOS_DIR}): expected include/EGL/egl.h, libEGL.xcframework, and libGLESv2.xcframework.")
+		endif()
+		enable_language(OBJC)
+		list(APPEND GAME_SOURCES ${GAME_SRCDIR}/3D/OGL_Context_ANGLE.m)
+		set_source_files_properties(${GAME_SRCDIR}/3D/OGL_Context_ANGLE.m PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		# tvOS-only NSUserDefaults storage bridge (the Caches dir SDL_GetPrefPath returns is
 		# purgeable). Objective-C, so it isn't matched by the .c/.cpp/.h glob above.
 		enable_language(OBJC)
@@ -366,14 +451,12 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STRE
 	target_link_libraries(${GAME_TARGET} PRIVATE "-framework Foundation" "-framework IOKit" "-framework SystemConfiguration")
 endif()
 
-# iOS-specific frameworks and libraries
+# iOS-specific frameworks and libraries (SDL3-static links its own Apple frameworks)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 	target_link_libraries(${GAME_TARGET} PRIVATE
 		"-framework Foundation"
 		"-framework UIKit"
-		"-framework OpenGLES"
 		"-framework QuartzCore"
-		"-framework CoreMotion"
 		"-framework GameController"
 		"-framework AudioToolbox"
 		"-framework AVFoundation"
@@ -381,6 +464,41 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 		"-framework CoreGraphics"
 		"-framework Metal"
 	)
+	if(CMR_USE_IOS_ANGLE)
+		target_compile_definitions(${GAME_TARGET} PRIVATE CMR_IOS_ANGLE=1)
+		target_include_directories(${GAME_TARGET} PRIVATE "${CMR_ANGLE_IOS_DIR}/include")
+		if(CMAKE_GENERATOR STREQUAL "Xcode")
+			if(CMAKE_VERSION VERSION_LESS "3.28")
+				message(FATAL_ERROR
+					"iOS ANGLE Xcode builds require CMake 3.28+ for XCFramework linking "
+					"(found ${CMAKE_VERSION}). Upgrade CMake, use a non-Xcode generator, "
+					"or pass -DCMR_USE_IOS_ANGLE=OFF.")
+			endif()
+			target_link_libraries(${GAME_TARGET} PRIVATE
+				"${CMR_ANGLE_IOS_DIR}/libEGL.xcframework"
+				"${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework"
+			)
+		else()
+			if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator|Simulator")
+				set(_cmr_angle_slice "ios-arm64_x86_64-simulator")
+			else()
+				set(_cmr_angle_slice "ios-arm64")
+			endif()
+			set(_cmr_angle_egl_fw "${CMR_ANGLE_IOS_DIR}/libEGL.xcframework/${_cmr_angle_slice}/libEGL.framework")
+			set(_cmr_angle_gles_fw "${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework/${_cmr_angle_slice}/libGLESv2.framework")
+			target_link_libraries(${GAME_TARGET} PRIVATE
+				"${_cmr_angle_egl_fw}"
+				"${_cmr_angle_gles_fw}"
+			)
+			add_custom_command(TARGET ${GAME_TARGET} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:${GAME_TARGET}>/Frameworks"
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "${_cmr_angle_egl_fw}" "$<TARGET_BUNDLE_DIR:${GAME_TARGET}>/Frameworks/libEGL.framework"
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "${_cmr_angle_gles_fw}" "$<TARGET_BUNDLE_DIR:${GAME_TARGET}>/Frameworks/libGLESv2.framework"
+			)
+		endif()
+	else()
+		target_link_libraries(${GAME_TARGET} PRIVATE "-framework OpenGLES")
+	endif()
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
@@ -390,18 +508,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		"-framework UIKit"
 		"-framework OpenGLES"
 		"-framework QuartzCore"
-
 		"-framework GameController"
 		"-framework AudioToolbox"
 		"-framework AVFoundation"
 		"-framework CoreAudio"
 		"-framework CoreGraphics"
-		"-framework Metal"
 	)
 endif()
 
 if(ANDROID)
-	target_link_libraries(${GAME_TARGET} PRIVATE log android OpenSLES GLESv3 dl)
+	# libSDL3.so links OpenSLES and dl directly; libCroMagRally.so only needs log, android, and GLESv3.
+	target_link_libraries(${GAME_TARGET} PRIVATE log android GLESv3)
 endif()
 
 #------------------------------------------------------------------------------
@@ -480,16 +597,36 @@ endif()
 
 # iOS-specific bundle properties
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+	set(_cmr_ios_deployment_target "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+	if(NOT _cmr_ios_deployment_target)
+		set(_cmr_ios_deployment_target "13.0")
+	endif()
 	set_target_properties(${GAME_TARGET} PROPERTIES
 		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/iOSBuild/CroMagRally/Info.plist"
+		XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "@executable_path/Frameworks"
+		BUILD_RPATH "@executable_path/Frameworks"
 		XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"	# iPhone and iPad
-		XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "13.0"
+		XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "${_cmr_ios_deployment_target}"
 		XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
 		XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchStoryboardName "LaunchScreen"
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${GAME_IDENTIFIER}
 		XCODE_ATTRIBUTE_MARKETING_VERSION ${GAME_VERSION}
 		XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION ${APPLE_BUILD_NUMBER}
+		XCODE_ATTRIBUTE_DEAD_CODE_STRIPPING "YES"
+		XCODE_ATTRIBUTE_DEPLOYMENT_POSTPROCESSING[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_STYLE[variant=Release] "all"
+		XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS[variant=Release] "YES"
+		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf-with-dsym"
 	)
+	target_compile_options(${GAME_TARGET} PRIVATE $<$<CONFIG:Release>:-g>)
+	if(CMR_USE_IOS_ANGLE AND CMAKE_GENERATOR STREQUAL "Xcode")
+		set_target_properties(${GAME_TARGET} PROPERTIES
+			XCODE_EMBED_FRAMEWORKS "${CMR_ANGLE_IOS_DIR}/libEGL.xcframework;${CMR_ANGLE_IOS_DIR}/libGLESv2.xcframework"
+			XCODE_EMBED_FRAMEWORKS_CODE_SIGN_ON_COPY "YES"
+			XCODE_EMBED_FRAMEWORKS_REMOVE_HEADERS_ON_COPY "YES"
+		)
+	endif()
 	
 	# Add iOS resources to bundle
 	target_sources(${GAME_TARGET} PRIVATE
@@ -514,13 +651,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 	set_target_properties(${GAME_TARGET} PROPERTIES
 		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/tvOSBuild/CroMagRally/Info.plist"
 		XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "3"	# Apple TV
-		XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "13.0"
+		XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}"
 		XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "App Icon & Top Shelf Image"
 		XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchStoryboardName "LaunchScreen"
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${GAME_IDENTIFIER}
 		XCODE_ATTRIBUTE_MARKETING_VERSION ${GAME_VERSION}
 		XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION ${APPLE_BUILD_NUMBER}
+		XCODE_ATTRIBUTE_DEAD_CODE_STRIPPING "YES"
+		XCODE_ATTRIBUTE_DEPLOYMENT_POSTPROCESSING[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT[variant=Release] "YES"
+		XCODE_ATTRIBUTE_STRIP_STYLE[variant=Release] "all"
+		XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS[variant=Release] "YES"
+		XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf-with-dsym"
 	)
+	target_compile_options(${GAME_TARGET} PRIVATE $<$<CONFIG:Release>:-g>)
 	
 	# Add tvOS resources to bundle
 	target_sources(${GAME_TARGET} PRIVATE
@@ -668,6 +812,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 	cmr_add_gameplay_test(CroMagRallyRendererTests renderer Tests/RendererTests.c Source/3D/OGL_RendererMath.c Source/3D/3DMath.c)
 	cmr_add_gameplay_test(CroMagRallyFixedTickTests fixed_tick Tests/FixedTickTests.c Source/System/SimTick.c
 		Source/System/InputState.c)
+	cmr_add_gameplay_test(CroMagRallyTouchControlsTests touch_controls Tests/TouchControlsTests.c Source/System/TouchControls.c)
 	add_executable(CroMagRallyAssetLoaderTests Tests/AssetLoaderTests.c
 		Source/3D/BG3DValidation.c Source/System/LZSSDecode.c)
 	target_include_directories(CroMagRallyAssetLoaderTests PRIVATE ${GAME_GENERATED_INCLUDE_DIR} ${GAME_SRCDIR}/Headers)
