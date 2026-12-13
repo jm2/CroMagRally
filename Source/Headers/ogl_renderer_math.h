@@ -42,6 +42,31 @@ bool OGL_ConvertTextureToRGBA8(const void *srcPixels, int width, int height,
                                const uint16_t gammaRamp5[32],
                                uint8_t *dstRGBA8);
 
+// Convert packed ARGB 1555 (GL_BGRA / GL_UNSIGNED_SHORT_1_5_5_5_REV, the
+// terrain supertile format) to GL_UNSIGNED_SHORT_5_5_5_1 for a GL_RGB5_A1
+// texture. The 5-bit gamma ramp keeps every channel in 5 bits, so this holds
+// exactly the same data as OGL_ConvertTextureToRGBA8 at half the size.
+bool OGL_ConvertTexture1555ToRGBA5551(const void *srcPixels, int width,
+                                      int height, GLint destFormat,
+                                      bool noGammaFix,
+                                      const uint16_t gammaRamp5[32],
+                                      uint16_t *dstRGBA5551);
+
+// True when every texel is fully opaque: alpha byte 255 (RGBA8) or alpha bit 1
+// (RGBA 5551). Such a texture samples alpha 1 under any filtering.
+bool OGL_RGBA8PixelsAreOpaque(const uint8_t *rgba, size_t pixelCount);
+bool OGL_RGBA5551PixelsAreOpaque(const uint16_t *pixels, size_t pixelCount);
+
+// True when a draw's alpha test cannot discard any fragment, so the
+// discard-free shader variant renders it identically. The fragment shader
+// tests (vertex colour alpha, or else the current colour's alpha, clamped to
+// 0..1) x (texture alpha when textured), so that is 1 whenever no per-vertex
+// alpha is used, the current colour is opaque, and any bound texture is fully
+// opaque. alphaMode 0 means the alpha test is off.
+bool OGL_AlphaTestCannotDiscard(int alphaMode, bool useVertexColor,
+                                float colorAlpha, bool textured,
+                                bool textureOpaque);
+
 // Reconcile the panel's static maximum refresh rate, the OS-granted
 // CADisplayLink cadence, and the sustained swap cadence into the actual
 // refresh rate to advertise to netplay (e.g. 120 Hz on ProMotion, 60 Hz in

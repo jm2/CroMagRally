@@ -3,6 +3,7 @@
 
 from collections import Counter
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -92,6 +93,22 @@ def dump_frame(binary: Path, out_ppm: Path, label: str) -> tuple[int, int, bytes
         if not out_ppm.is_file():
             raise AssertionError(f"{label} did not create {out_ppm}")
 
+        # The renderer logs per-shader-variant draw counts for the dumped frame.
+        # The 3D scene is mostly opaque terrain and materials, so a frame with no
+        # opaque-variant draws means variant selection has regressed to always
+        # using the alpha-test (discard) shader.
+        variants = re.search(
+            r"SMOKE_SHADER_VARIANTS: opaque=(\d+) alphatest=(\d+)", result.stdout
+        )
+        if not variants:
+            raise AssertionError(f"{label} did not log SMOKE_SHADER_VARIANTS")
+        opaque_draws, alphatest_draws = int(variants.group(1)), int(variants.group(2))
+        if opaque_draws == 0:
+            raise AssertionError(
+                f"{label} drew nothing with the opaque shader variant "
+                f"({alphatest_draws} alpha-test draws)"
+            )
+
         width, height, pixels = parse_ppm(out_ppm)
         total_pixels = width * height
         counts: Counter[bytes] = Counter(
@@ -114,7 +131,8 @@ def dump_frame(binary: Path, out_ppm: Path, label: str) -> tuple[int, int, bytes
 
         print(
             f"PASS: {label} rendered {width}x{height} "
-            f"({distinct_colors} distinct colors, top color {top_fraction * 100:.1f}%)",
+            f"({distinct_colors} distinct colors, top color {top_fraction * 100:.1f}%; "
+            f"{opaque_draws} opaque / {alphatest_draws} alpha-test draws)",
             flush=True,
         )
         return width, height, pixels
