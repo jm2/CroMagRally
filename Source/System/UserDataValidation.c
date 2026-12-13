@@ -78,6 +78,11 @@ Boolean SanitizePrefs(PrefsType* prefs, const PrefsType* defaults)
 		prefs->tournamentProgression.numTracksCompleted <= NUM_RACE_TRACKS);
 	REPAIR_FIELD_IF_INVALID(cpuFill, prefs->cpuFill <= 1);
 	REPAIR_FIELD_IF_INVALID(playerLimit, IS_SUPPORTED_PLAYER_LIMIT(prefs->playerLimit));
+	REPAIR_FIELD_IF_INVALID(touchOverlayMode, prefs->touchOverlayMode < NUM_TOUCH_OVERLAY_MODES);
+	REPAIR_FIELD_IF_INVALID(touchRacingLayout, prefs->touchRacingLayout < NUM_TOUCH_RACING_LAYOUTS);
+	REPAIR_FIELD_IF_INVALID(touchAutoGas, prefs->touchAutoGas <= 1);
+	REPAIR_FIELD_IF_INVALID(touchOpacity, prefs->touchOpacity < NUM_TOUCH_OPACITY_LEVELS);
+	REPAIR_FIELD_IF_INVALID(touchScale, prefs->touchScale < NUM_TOUCH_SCALE_LEVELS);
 
 #undef REPAIR_FIELD_IF_INVALID
 

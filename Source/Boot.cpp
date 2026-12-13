@@ -381,6 +381,13 @@ static void Boot(int argc, char **argv) {
   LoadPrefs();
   SDL_Log("Boot: Prefs loaded");
 
+  // Keep touch and mouse/pen input streams strictly separated so desktop mice,
+  // pens, trackpads, and synthetic touch-to-mouse events never spuriously
+  // activate or dismiss the touch overlay.
+  SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+  SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+
 #if !defined(CMR_IOS_ANGLE)
 retryVideo:
 #endif
