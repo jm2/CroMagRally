@@ -1155,8 +1155,8 @@ static void PlayArea(void)
 		{
 			ReadKeyboard();									// read local keys
 			GetLocalKeyState();								// build a control state bitfield
-			schedulePause = GetNewNeedStateAnyP(kNeed_UIPause) ||
-			                ConsumePendingBackgroundPause();
+			Boolean bgPause = ConsumePendingBackgroundPause();
+			schedulePause = bgPause || GetNewNeedStateAnyP(kNeed_UIPause);
 
 			StepGameSimulation(true);
 			terrainUpdatedThisFrame = true;
