@@ -1060,6 +1060,7 @@ static Boolean UpdateSmokeTestFrame(void)
 static void PlayArea(void)
 {
 	Boolean schedulePause = false;
+	ConsumePendingBackgroundPause(); // Drop any stale background flag from loading/menus
 
 	gSmokeFramesRemaining = gCommandLine.smokeTestFrames;
 	gSmokeHostLingerDeadline = 0;
@@ -1154,7 +1155,8 @@ static void PlayArea(void)
 		{
 			ReadKeyboard();									// read local keys
 			GetLocalKeyState();								// build a control state bitfield
-			schedulePause = GetNewNeedStateAnyP(kNeed_UIPause);
+			schedulePause = GetNewNeedStateAnyP(kNeed_UIPause) ||
+			                ConsumePendingBackgroundPause();
 
 			StepGameSimulation(true);
 			terrainUpdatedThisFrame = true;
