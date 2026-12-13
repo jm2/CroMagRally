@@ -856,7 +856,7 @@ static void ReportMissingGLContext(const char *origErr) {
                "Cro-Mag Rally requires OpenGL 3.3.%s\n\nDetails: %s",
                probeInfo, origErr && origErr[0] ? origErr : "unknown error");
 #endif
-  DoFatalAlert(msg);
+  DoFatalAlert("%s", msg);
 }
 
 static void OGL_CreateDrawContext(void) {
