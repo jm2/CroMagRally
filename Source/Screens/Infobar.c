@@ -188,7 +188,7 @@ static const IconPlacement* GetIconPlacement(int iconID)
 		{
 			case ICON_MAP:
 			{
-				static const IconPlacement kTouchMap = { kAnchorTopRight, -82, 168, 0.44f, 0 };
+				static const IconPlacement kTouchMap = { kAnchorTopRight, -82, 176, 0.44f, 0 };
 				return &kTouchMap;
 			}
 			case ICON_LAP:
@@ -218,22 +218,22 @@ static const IconPlacement* GetIconPlacement(int iconID)
 			}
 			case ICON_TOKEN:
 			{
-				static const IconPlacement kTouchToken = { kAnchorTopRight, -196, 82, 0.4f, 26 };
+				static const IconPlacement kTouchToken = { kAnchorTopRight, -196, 96, 0.4f, 26 };
 				return &kTouchToken;
 			}
 			case ICON_TIMER:
 			{
-				static const IconPlacement kTouchTimer = { kAnchorTopRight, -118, 92, 1.0f, 125 };
+				static const IconPlacement kTouchTimer = { kAnchorTopRight, -118, 104, 1.0f, 125 };
 				return &kTouchTimer;
 			}
 			case ICON_TIMERINDEX:
 			{
-				static const IconPlacement kTouchTimerIndex = { kAnchorTopRight, -166, 92, 0.6f, 106 };
+				static const IconPlacement kTouchTimerIndex = { kAnchorTopRight, -166, 104, 0.6f, 106 };
 				return &kTouchTimerIndex;
 			}
 			case ICON_FLAG:
 			{
-				static const IconPlacement kTouchFlag = { kAnchorTopRight, 19-6*36, 92, 0.5f, 32 };
+				static const IconPlacement kTouchFlag = { kAnchorTopRight, 19-6*36, 104, 0.5f, 32 };
 				return &kTouchFlag;
 			}
 			default:

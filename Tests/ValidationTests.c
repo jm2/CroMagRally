@@ -766,7 +766,7 @@ static PrefsType ValidPrefs(void)
 	prefs.touchOverlayMode = kTouchOverlayMode_Auto;
 	prefs.touchRacingLayout = kTouchRacingLayout_WheelStick;
 	prefs.touchAutoGas = false;
-	prefs.touchOpacity = kTouchOpacity_Medium;
+	prefs.touchOpacity = kTouchOpacity_High;
 	prefs.touchScale = kTouchScale_Medium;
 	prefs.bindings[0].key[0] = SDL_SCANCODE_SPACE;
 	prefs.bindings[0].pad[0] = (PadBinding){kInputTypeButton, SDL_GAMEPAD_BUTTON_SOUTH};

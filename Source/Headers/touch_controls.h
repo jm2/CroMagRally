@@ -101,7 +101,8 @@ typedef struct {
   float restY;
   float ringDiameter;
   float nubDiameter;
-  float maxTravel;
+  float maxTravel;   // Visual nub travel radius inside the ring
+  float inputTravel; // Thumb travel radius for 100% steering deflection (>= maxTravel)
   float claimRadius;
   float zoneMinX;
   float zoneMaxX;
@@ -185,6 +186,11 @@ bool TouchControls_IsDirectTouchDeviceAllowed(SDL_TouchID touchID,
 
 float TouchControls_GetOpacityAlpha(uint8_t opacityLevel, bool pressed);
 float TouchControls_GetScaleMultiplier(uint8_t scaleLevel);
+
+// Default overlay scale: Large on phones, Medium on tablets/Chromebooks/laptops.
+uint8_t TouchControls_ResolveDefaultScale(bool isMobilePlatform,
+                                          bool isTabletOrDesktopFormFactor);
+uint8_t TouchControls_GetDefaultScale(void);
 
 // Compute exact logical coordinates for every control in the given context.
 // Both rendering and hit-testing consume this exact layout (zero drift).

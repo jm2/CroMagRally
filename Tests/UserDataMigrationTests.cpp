@@ -176,7 +176,7 @@ static void TestPrefsMigration()
     defaults.touchOverlayMode = kTouchOverlayMode_Auto;
     defaults.touchRacingLayout = kTouchRacingLayout_WheelStick;
     defaults.touchAutoGas = false;
-    defaults.touchOpacity = kTouchOpacity_Medium;
+    defaults.touchOpacity = kTouchOpacity_High;
     defaults.touchScale = kTouchScale_Medium;
     PrefsType prefs;
     PrefsType reloaded;
@@ -195,7 +195,7 @@ static void TestPrefsMigration()
     Check(prefs.touchOverlayMode == kTouchOverlayMode_Auto
         && prefs.touchRacingLayout == kTouchRacingLayout_WheelStick
         && prefs.touchAutoGas == false
-        && prefs.touchOpacity == kTouchOpacity_Medium
+        && prefs.touchOpacity == kTouchOpacity_High
         && prefs.touchScale == kTouchScale_Medium, "upgraded v1 prefs did not set touch defaults");
 
     // A v2 save keeps every v1+v2 setting; the v3 touch fields start from their defaults.
@@ -208,7 +208,7 @@ static void TestPrefsMigration()
     Check(prefs.touchOverlayMode == kTouchOverlayMode_Auto
         && prefs.touchRacingLayout == kTouchRacingLayout_WheelStick
         && prefs.touchAutoGas == false
-        && prefs.touchOpacity == kTouchOpacity_Medium
+        && prefs.touchOpacity == kTouchOpacity_High
         && prefs.touchScale == kTouchScale_Medium, "upgraded v2 prefs did not set touch defaults");
 
     // The current v3 layout round-trips unchanged.
@@ -217,7 +217,7 @@ static void TestPrefsMigration()
     prefs.touchOverlayMode = kTouchOverlayMode_Off;
     prefs.touchRacingLayout = kTouchRacingLayout_Arrows;
     prefs.touchAutoGas = true;
-    prefs.touchOpacity = kTouchOpacity_High;
+    prefs.touchOpacity = kTouchOpacity_Low;
     prefs.touchScale = kTouchScale_Large;
     Check(SaveUserDataFile("prefs-test", PREFS_MAGIC, sizeof(prefs), (Ptr) &prefs) == noErr, "v3 save failed");
     Check(LoadPrefsFile("prefs-test", &reloaded, &defaults, &upgraded) == noErr && !upgraded, "v3 prefs did not load");
@@ -226,7 +226,7 @@ static void TestPrefsMigration()
         && reloaded.touchOverlayMode == kTouchOverlayMode_Off
         && reloaded.touchRacingLayout == kTouchRacingLayout_Arrows
         && reloaded.touchAutoGas == true
-        && reloaded.touchOpacity == kTouchOpacity_High
+        && reloaded.touchOpacity == kTouchOpacity_Low
         && reloaded.touchScale == kTouchScale_Large,
         "v3 prefs did not round-trip");
 
