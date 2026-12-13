@@ -345,20 +345,18 @@ static void UpdateTouchInputNeeds(void) {
 
   if (IsTouchControlsVisible()) {
     if (gTouchLayout.context == kTouchContext_Racing) {
-      const float kTouchSteerDeadzone = 0.08f;
       float steer = out->steerX;
       float mag = SDL_fabsf(steer);
-      if (mag > kTouchSteerDeadzone) {
-        float scaled = (mag - kTouchSteerDeadzone) / (1.0f - kTouchSteerDeadzone);
-        if (scaled > 1.0f) {
-          scaled = 1.0f;
+      if (mag > 0.0f) {
+        if (mag > 1.0f) {
+          mag = 1.0f;
         }
         if (steer < 0.0f) {
-          analog[kNeed_Left] = scaled;
-          active[kNeed_Left] = (scaled >= 0.35f);
+          analog[kNeed_Left] = mag;
+          active[kNeed_Left] = (mag >= 0.35f);
         } else {
-          analog[kNeed_Right] = scaled;
-          active[kNeed_Right] = (scaled >= 0.35f);
+          analog[kNeed_Right] = mag;
+          active[kNeed_Right] = (mag >= 0.35f);
         }
       }
 

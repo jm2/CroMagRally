@@ -267,15 +267,37 @@ static void TestMenuAndRacingContexts(void) {
   TouchControls_ComputeLayout(1040.0f, 480.0f, &insets, kTouchContext_Racing,
                               &cfg, &raceLayout);
 
-  // Menu has D-Pad + OK + Back, no stick or racing controls
+  // Menu has D-Pad + leveled, equal-sized OK & Back, no stick or racing controls
   CHECK(!menuLayout.stick.enabled);
   CHECK(FindButton(&menuLayout, kTouchControl_DirUp) != NULL);
   CHECK(FindButton(&menuLayout, kTouchControl_DirDown) != NULL);
   CHECK(FindButton(&menuLayout, kTouchControl_DirLeft) != NULL);
   CHECK(FindButton(&menuLayout, kTouchControl_DirRight) != NULL);
-  CHECK(FindButton(&menuLayout, kTouchControl_MenuConfirm) != NULL);
-  CHECK(FindButton(&menuLayout, kTouchControl_MenuBack) != NULL);
+  const TouchButtonSpec *okBtn = FindButton(&menuLayout, kTouchControl_MenuConfirm);
+  const TouchButtonSpec *backBtn = FindButton(&menuLayout, kTouchControl_MenuBack);
+  CHECK(okBtn != NULL && backBtn != NULL);
+  CHECK(fabsf(okBtn->diameter - backBtn->diameter) < 0.01f);
+  CHECK(fabsf(okBtn->cy - backBtn->cy) < 0.01f);
+  CHECK(backBtn->cx < okBtn->cx);
   CHECK(FindButton(&menuLayout, kTouchControl_Gas) == NULL);
+
+  // Default scale resolves to Large on phones and Medium on tablets/laptops
+  CHECK(TouchControls_ResolveDefaultScale(true, false) == kTouchScale_Large);
+  CHECK(TouchControls_ResolveDefaultScale(true, true) == kTouchScale_Medium);
+  CHECK(TouchControls_ResolveDefaultScale(false, true) == kTouchScale_Medium);
+  CHECK(TouchControls_ResolveDefaultScale(false, false) == kTouchScale_Medium);
+
+  // No two menu buttons overlap visually
+  for (int i = 0; i < menuLayout.numButtons; i++) {
+    for (int j = i + 1; j < menuLayout.numButtons; j++) {
+      float dx = menuLayout.buttons[i].cx - menuLayout.buttons[j].cx;
+      float dy = menuLayout.buttons[i].cy - menuLayout.buttons[j].cy;
+      float dist = sqrtf(dx * dx + dy * dy);
+      float minDist =
+          0.5f * (menuLayout.buttons[i].diameter + menuLayout.buttons[j].diameter);
+      CHECK(dist >= minDist - 1.0f);
+    }
+  }
 
   // Reveal overlay first (the activating tap is show-only for buttons)
   CHECK(TouchControls_HandleFingerDown(&state, &cfg, &menuLayout, 1,
@@ -286,7 +308,6 @@ static void TestMenuAndRacingContexts(void) {
   CHECK(state.visible);
 
   // Exact hitbox alignment: touching OK's exact rendered center triggers uiConfirm
-  const TouchButtonSpec *okBtn = FindButton(&menuLayout, kTouchControl_MenuConfirm);
   float okNormX = okBtn->cx / menuLayout.logicalWidth + 0.5f;
   float okNormY = okBtn->cy / menuLayout.logicalHeight + 0.5f;
   CHECK(TouchControls_HandleFingerDown(&state, &cfg, &menuLayout, 1,
@@ -304,18 +325,27 @@ static void TestMenuAndRacingContexts(void) {
 
   // Racing WheelStick has stick + Gas/Brake/Reverse/ThrowFwd/ThrowBack/Pause/Camera/RearView
   CHECK(raceLayout.stick.enabled && !raceLayout.stick.floating);
+  CHECK(raceLayout.stick.inputTravel > raceLayout.stick.maxTravel);
   const TouchButtonSpec *gasBtn = FindButton(&raceLayout, kTouchControl_Gas);
   const TouchButtonSpec *revBtn = FindButton(&raceLayout, kTouchControl_Reverse);
   const TouchButtonSpec *brkBtn = FindButton(&raceLayout, kTouchControl_Brake);
+  const TouchButtonSpec *pauseBtn = FindButton(&raceLayout, kTouchControl_Pause);
+  const TouchButtonSpec *rearBtn = FindButton(&raceLayout, kTouchControl_RearView);
+  const TouchButtonSpec *camBtn = FindButton(&raceLayout, kTouchControl_Camera);
   CHECK(gasBtn != NULL && revBtn != NULL && brkBtn != NULL);
   CHECK(fabsf(revBtn->diameter - gasBtn->diameter) < 0.01f);
   CHECK(fabsf(revBtn->cy - gasBtn->cy) < 0.01f);
   CHECK(revBtn->cx < gasBtn->cx && brkBtn->cx < revBtn->cx);
   CHECK(FindButton(&raceLayout, kTouchControl_ThrowForward) != NULL);
   CHECK(FindButton(&raceLayout, kTouchControl_ThrowBackward) != NULL);
-  CHECK(FindButton(&raceLayout, kTouchControl_Pause) != NULL);
-  CHECK(FindButton(&raceLayout, kTouchControl_Camera) != NULL);
-  CHECK(FindButton(&raceLayout, kTouchControl_RearView) != NULL);
+  CHECK(pauseBtn != NULL && rearBtn != NULL && camBtn != NULL);
+  // Top-right utility buttons are generously sized, tucked near the corner,
+  // and spaced far enough apart that their hitboxes never overlap.
+  CHECK(pauseBtn->diameter >= 55.0f && rearBtn->diameter >= 53.0f &&
+        camBtn->diameter >= 53.0f);
+  CHECK(pauseBtn->cy - pauseBtn->diameter * 0.5f <= raceLayout.safeTop + 2.0f);
+  CHECK(pauseBtn->cx - rearBtn->cx > pauseBtn->hitRadius + rearBtn->hitRadius);
+  CHECK(rearBtn->cx - camBtn->cx > rearBtn->hitRadius + camBtn->hitRadius);
 
   // No two racing buttons overlap visually
   for (int i = 0; i < raceLayout.numButtons; i++) {
@@ -329,12 +359,28 @@ static void TestMenuAndRacingContexts(void) {
     }
   }
 
-  // Stick keeps ownership even when dragging past claimRadius (hard turn!)
+  // Stick sensitivity curve: calm deadzone near center, progressive mild steering
+  // at partial deflection, and full lock when dragged past inputTravel/claimRadius.
   float stickNormX = raceLayout.stick.restX / raceLayout.logicalWidth + 0.5f;
   float stickNormY = raceLayout.stick.restY / raceLayout.logicalHeight + 0.5f;
   CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 1,
                                        SDL_TOUCH_DEVICE_DIRECT, "", 10,
                                        stickNormX, stickNormY));
+  // Tiny 10% deflection stays cleanly inside the deadzone
+  float tinyDx = (raceLayout.stick.inputTravel * 0.10f) / raceLayout.logicalWidth;
+  TouchControls_HandleFingerMotion(&state, &raceLayout, 1,
+                                   SDL_TOUCH_DEVICE_DIRECT, "", 10,
+                                   stickNormX + tinyDx, stickNormY);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(fabsf(state.output.steerX) < 0.001f);
+  // Moderate 40% deflection produces gentle progressive steering (< 0.30)
+  float midDx = (raceLayout.stick.inputTravel * 0.40f) / raceLayout.logicalWidth;
+  TouchControls_HandleFingerMotion(&state, &raceLayout, 1,
+                                   SDL_TOUCH_DEVICE_DIRECT, "", 10,
+                                   stickNormX + midDx, stickNormY);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(state.output.steerX > 0.05f && state.output.steerX < 0.30f);
+  // Dragging past claimRadius still holds ownership and reaches full lock
   TouchControls_HandleFingerMotion(&state, &raceLayout, 1,
                                    SDL_TOUCH_DEVICE_DIRECT, "", 10,
                                    stickNormX + 0.25f, stickNormY);

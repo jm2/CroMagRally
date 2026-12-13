@@ -187,8 +187,8 @@ void InitDefaultPrefs(void)
 	gGamePrefs.touchOverlayMode		= kTouchOverlayMode_Auto;
 	gGamePrefs.touchRacingLayout	= kTouchRacingLayout_WheelStick;
 	gGamePrefs.touchAutoGas			= false;
-	gGamePrefs.touchOpacity			= kTouchOpacity_Medium;
-	gGamePrefs.touchScale			= kTouchScale_Medium;
+	gGamePrefs.touchOpacity			= kTouchOpacity_High;
+	gGamePrefs.touchScale			= TouchControls_GetDefaultScale();
 
 	SDL_memcpy(&gGamePrefs.bindings, kDefaultInputBindings, sizeof(kDefaultInputBindings));
 }

@@ -167,6 +167,39 @@ float TouchControls_GetScaleMultiplier(uint8_t scaleLevel) {
   }
 }
 
+uint8_t TouchControls_ResolveDefaultScale(bool isMobilePlatform,
+                                          bool isTabletOrDesktopFormFactor) {
+  if (isMobilePlatform && !isTabletOrDesktopFormFactor) {
+    return kTouchScale_Large;
+  }
+  return kTouchScale_Medium;
+}
+
+uint8_t TouchControls_GetDefaultScale(void) {
+#if defined(__ANDROID__)
+  bool largeScreen = SDL_IsTablet() || SDL_IsChromebook() || SDL_IsDeXMode();
+  return TouchControls_ResolveDefaultScale(true, largeScreen);
+#elif defined(__IOS__)
+  return TouchControls_ResolveDefaultScale(true, SDL_IsTablet());
+#else
+  return TouchControls_ResolveDefaultScale(false, true);
+#endif
+}
+
+static float ApplyStickSteerCurve(float rawX) {
+  const float kStickDeadzone = 0.14f;
+  float mag = fabsf(rawX);
+  if (mag <= kStickDeadzone)
+    return 0.0f;
+  float scaled = (mag - kStickDeadzone) / (1.0f - kStickDeadzone);
+  if (scaled > 1.0f)
+    scaled = 1.0f;
+  // Progressive steering response: calm around center for straight-line
+  // stability and gentle corrections, ramping smoothly to full lock at the rim.
+  float curved = scaled * (0.40f + 0.60f * scaled);
+  return rawX < 0.0f ? -curved : curved;
+}
+
 static void AddButton(TouchLayout *layout, TouchControlId control, int spriteId,
                       float cx, float cy, float diameter, float hitScale) {
   if (layout->numButtons >= TOUCH_MAX_LAYOUT_BUTTONS)
@@ -198,20 +231,23 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
   float inBottom = insets ? ClampFloat(insets->bottom, 0.0f, 0.40f) : 0.0f;
 
   // Base safe rectangle in centered 2D ortho coordinates ([-lw/2, +lw/2], [-lh/2, +lh/2], Y down).
-  const float padX = 20.0f;
-  const float padY = 16.0f;
+  // Keep side-edge and top-corner padding tight (OS safe-area insets are already
+  // applied above) while preserving comfortable bottom clearance.
+  const float padX = 8.0f;
+  const float padTop = 8.0f;
+  const float padBottom = 14.0f;
   float safeLeft = -lw * 0.5f + lw * inLeft + padX;
   float safeRight = lw * 0.5f - lw * inRight - padX;
-  float safeTop = -lh * 0.5f + lh * inTop + padY;
-  float safeBottom = lh * 0.5f - lh * inBottom - padY;
+  float safeTop = -lh * 0.5f + lh * inTop + padTop;
+  float safeBottom = lh * 0.5f - lh * inBottom - padBottom;
 
   if (safeRight <= safeLeft + 100.0f) {
-    safeLeft = -lw * 0.5f + 12.0f;
-    safeRight = lw * 0.5f - 12.0f;
+    safeLeft = -lw * 0.5f + 8.0f;
+    safeRight = lw * 0.5f - 8.0f;
   }
   if (safeBottom <= safeTop + 100.0f) {
-    safeTop = -lh * 0.5f + 12.0f;
-    safeBottom = lh * 0.5f - 12.0f;
+    safeTop = -lh * 0.5f + 8.0f;
+    safeBottom = lh * 0.5f - 8.0f;
   }
 
   float s = TouchControls_GetScaleMultiplier(config ? config->scale
@@ -231,9 +267,10 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
   outLayout->safeBottom = safeBottom;
 
   if (context == kTouchContext_Menu) {
-    // Clean prehistoric 4-way stone D-Pad on bottom-left + OK & Back on bottom-right.
-    float dpadCx = safeLeft + 86.0f * s;
-    float dpadCy = safeBottom - 86.0f * s;
+    // Clean prehistoric 4-way stone D-Pad hugging the left edge + leveled,
+    // equal-sized OK & Back buttons hugging the right edge.
+    float dpadCx = safeLeft + 82.0f * s;
+    float dpadCy = safeBottom - 84.0f * s;
     float dpadOffset = 54.0f * s;
     float dpadBtnSize = 56.0f * s;
 
@@ -246,11 +283,13 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
     AddButton(outLayout, kTouchControl_DirRight, GAMEPAD_SObjType_DirRight,
               dpadCx + dpadOffset, dpadCy, dpadBtnSize, 1.15f);
 
+    float menuActionSize = 76.0f * s;
+    float menuActionY = safeBottom - 54.0f * s;
     AddButton(outLayout, kTouchControl_MenuConfirm,
-              GAMEPAD_SObjType_MenuConfirm, safeRight - 52.0f * s,
-              safeBottom - 56.0f * s, 76.0f * s, 1.15f);
+              GAMEPAD_SObjType_MenuConfirm, safeRight - 40.0f * s, menuActionY,
+              menuActionSize, 1.12f);
     AddButton(outLayout, kTouchControl_MenuBack, GAMEPAD_SObjType_MenuBack,
-              safeRight - 138.0f * s, safeBottom - 46.0f * s, 66.0f * s, 1.15f);
+              safeRight - 130.0f * s, menuActionY, menuActionSize, 1.12f);
     return;
   }
 
@@ -259,14 +298,14 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
       config ? config->racingLayout : kTouchRacingLayout_WheelStick;
   bool autoGas = config ? config->autoGas : false;
 
-  // Left side: Steering
+  // Left side: Steering (pulled toward left side edge)
   if (racingLayout == kTouchRacingLayout_Arrows) {
     float arrowSize = 78.0f * s;
-    float arrowY = safeBottom - 60.0f * s;
+    float arrowY = safeBottom - 54.0f * s;
     AddButton(outLayout, kTouchControl_DirLeft, GAMEPAD_SObjType_DirLeft,
-              safeLeft + 50.0f * s, arrowY, arrowSize, 1.18f);
+              safeLeft + 41.0f * s, arrowY, arrowSize, 1.16f);
     AddButton(outLayout, kTouchControl_DirRight, GAMEPAD_SObjType_DirRight,
-              safeLeft + 144.0f * s, arrowY, arrowSize, 1.18f);
+              safeLeft + 133.0f * s, arrowY, arrowSize, 1.16f);
   } else {
     TouchStickSpec *st = &outLayout->stick;
     st->enabled = true;
@@ -274,8 +313,11 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
     st->ringDiameter = 126.0f * s;
     st->nubDiameter = 66.0f * s;
     st->maxTravel = 46.0f * s;
-    st->restX = safeLeft + 84.0f * s;
-    st->restY = safeBottom - 82.0f * s;
+    // Wider input throw than visual nub travel keeps steering smooth and
+    // non-twitchy while the nub glides linearly to the ring rim at full lock.
+    st->inputTravel = 74.0f * s;
+    st->restX = safeLeft + 66.0f * s;
+    st->restY = safeBottom - 74.0f * s;
     st->claimRadius = 96.0f * s;
     st->zoneMinX = safeLeft + st->ringDiameter * 0.45f;
     st->zoneMaxX = -lw * 0.04f;
@@ -287,46 +329,46 @@ void TouchControls_ComputeLayout(float logicalWidth, float logicalHeight,
       st->zoneMinY = st->zoneMaxY - 20.0f;
   }
 
-  // Right side: Ergonomic racing pedals & weapon arc
+  // Right side: Ergonomic racing pedals & weapon arc (pulled toward right side edge).
   // Reverse sits immediately beside Gas at the same size and vertical level,
   // with Handbrake/Brake to its left and Throw Ahead/Behind cleanly above.
   if (!autoGas) {
     AddButton(outLayout, kTouchControl_Gas, GAMEPAD_SObjType_Gas,
-              safeRight - 50.0f * s, safeBottom - 54.0f * s, 84.0f * s, 1.14f);
+              safeRight - 44.0f * s, safeBottom - 52.0f * s, 84.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_Reverse, GAMEPAD_SObjType_Reverse,
-              safeRight - 144.0f * s, safeBottom - 54.0f * s, 84.0f * s, 1.14f);
+              safeRight - 138.0f * s, safeBottom - 52.0f * s, 84.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_Brake, GAMEPAD_SObjType_Brake,
-              safeRight - 228.0f * s, safeBottom - 48.0f * s, 66.0f * s, 1.14f);
+              safeRight - 222.0f * s, safeBottom - 46.0f * s, 66.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_ThrowForward,
-              GAMEPAD_SObjType_ThrowForward, safeRight - 48.0f * s,
-              safeBottom - 144.0f * s, 68.0f * s, 1.14f);
+              GAMEPAD_SObjType_ThrowForward, safeRight - 38.0f * s,
+              safeBottom - 140.0f * s, 68.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_ThrowBackward,
-              GAMEPAD_SObjType_ThrowBackward, safeRight - 138.0f * s,
-              safeBottom - 142.0f * s, 64.0f * s, 1.14f);
+              GAMEPAD_SObjType_ThrowBackward, safeRight - 130.0f * s,
+              safeBottom - 138.0f * s, 64.0f * s, 1.14f);
   } else {
     // Auto-Gas frees the primary bottom-right slot for Throw Forward, while
     // keeping Reverse, Brake, and Throw Backward in consistent muscle-memory spots.
     AddButton(outLayout, kTouchControl_ThrowForward,
-              GAMEPAD_SObjType_ThrowForward, safeRight - 50.0f * s,
-              safeBottom - 54.0f * s, 80.0f * s, 1.14f);
+              GAMEPAD_SObjType_ThrowForward, safeRight - 42.0f * s,
+              safeBottom - 52.0f * s, 80.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_Reverse, GAMEPAD_SObjType_Reverse,
-              safeRight - 142.0f * s, safeBottom - 54.0f * s, 80.0f * s, 1.14f);
+              safeRight - 134.0f * s, safeBottom - 52.0f * s, 80.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_Brake, GAMEPAD_SObjType_Brake,
-              safeRight - 226.0f * s, safeBottom - 48.0f * s, 66.0f * s, 1.14f);
+              safeRight - 218.0f * s, safeBottom - 46.0f * s, 66.0f * s, 1.14f);
     AddButton(outLayout, kTouchControl_ThrowBackward,
-              GAMEPAD_SObjType_ThrowBackward, safeRight - 138.0f * s,
-              safeBottom - 142.0f * s, 64.0f * s, 1.14f);
+              GAMEPAD_SObjType_ThrowBackward, safeRight - 130.0f * s,
+              safeBottom - 138.0f * s, 64.0f * s, 1.14f);
   }
 
-  // Upper-right compact stone utility chips (Pause in corner, Camera & Rear View
-  // tucked neatly along the upper-right below/beside it, clear of action arc).
-  float utilY = safeTop + 26.0f * s;
+  // Upper-right utility controls tucked into the top-right corner, sized and
+  // spaced generously for reliable phone taps without mis-hitting neighbors.
+  float utilY = safeTop + 28.0f * s;
   AddButton(outLayout, kTouchControl_Pause, GAMEPAD_SObjType_Pause,
-            safeRight - 26.0f * s, utilY, 44.0f * s, 1.20f);
+            safeRight - 28.0f * s, utilY, 56.0f * s, 1.16f);
   AddButton(outLayout, kTouchControl_RearView, GAMEPAD_SObjType_RearView,
-            safeRight - 78.0f * s, utilY, 42.0f * s, 1.18f);
+            safeRight - 101.0f * s, utilY, 54.0f * s, 1.14f);
   AddButton(outLayout, kTouchControl_Camera, GAMEPAD_SObjType_Camera,
-            safeRight - 128.0f * s, utilY, 42.0f * s, 1.18f);
+            safeRight - 173.0f * s, utilY, 54.0f * s, 1.14f);
 }
 
 static void NormToLogical(const TouchLayout *layout, float normX, float normY,
@@ -641,8 +683,11 @@ void TouchControls_Evaluate(TouchControllerState *state,
     if (state->stickFingerActive &&
         state->fingers[i].touchId == state->stickTouchId &&
         state->fingers[i].id == state->stickFingerId) {
-      float travel = layout->stick.maxTravel > 1.0f ? layout->stick.maxTravel
-                                                    : 46.0f;
+      float travel = layout->stick.inputTravel > 1.0f
+                         ? layout->stick.inputTravel
+                         : (layout->stick.maxTravel > 1.0f
+                                ? layout->stick.maxTravel
+                                : 46.0f);
       float anchorX = layout->stick.floating
                           ? ClampFloat(state->stickAnchorX,
                                        layout->stick.zoneMinX,
@@ -703,7 +748,7 @@ void TouchControls_Evaluate(TouchControllerState *state,
 
   // Racing outputs
   if (layout->stick.enabled) {
-    state->output.steerX = state->stickX;
+    state->output.steerX = ApplyStickSteerCurve(state->stickX);
   } else {
     float left = state->controlPressed[kTouchControl_DirLeft] ? 1.0f : 0.0f;
     float right = state->controlPressed[kTouchControl_DirRight] ? 1.0f : 0.0f;
