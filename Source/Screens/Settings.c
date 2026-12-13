@@ -43,14 +43,6 @@ static void OnPickResetGamepadBindings(const MenuItem* mi)
 	LayoutCurrentMenuAgain();
 }
 
-#if !defined(__TVOS__)
-static void OnChangeTouchOverlayMode(const MenuItem* mi)
-{
-	if (gGamePrefs.touchOverlayMode == kTouchOverlayMode_Off)
-		HideTouchControls();
-}
-#endif
-
 static const char* GetDisplayName(Byte value)
 {
 	static char textBuf[8];
@@ -273,8 +265,9 @@ const MenuItem gSettingsMenuTree[] =
 	{kMILabel, .text=STR_TOUCH_CONTROLS_HELP, .customHeight=.5f },
 	{kMISpacer, .customHeight=.45f },
 	{
+		// Off suppresses the racing overlay while keeping Menu-context touch
+		// navigation active, so do not hide the menu overlay when toggled here.
 		kMICycler1, STR_TOUCH_OVERLAY,
-		.callback=OnChangeTouchOverlayMode,
 		.cycler=
 		{
 			.valuePtr=&gGamePrefs.touchOverlayMode,

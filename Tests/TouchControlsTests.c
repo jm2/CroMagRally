@@ -152,12 +152,102 @@ static void TestActivationAndHiding(void) {
   TouchControls_HandleOtherDeviceInput(&state);
   CHECK(!state.visible);
 
-  // Mode OFF suppresses activation completely
+  // Activating touch on a hidden Menu overlay is show-only for buttons:
+  // tapping directly on Confirm reveals the overlay and sets freshTapPending,
+  // without pressing Confirm (even while held or slid onto Back) until lifted.
+  const TouchButtonSpec *okBtn = FindButton(&layout, kTouchControl_MenuConfirm);
+  const TouchButtonSpec *backBtn = FindButton(&layout, kTouchControl_MenuBack);
+  CHECK(okBtn != NULL && backBtn != NULL);
+  float okX = okBtn->cx / layout.logicalWidth + 0.5f;
+  float okY = okBtn->cy / layout.logicalHeight + 0.5f;
+  float backX = backBtn->cx / layout.logicalWidth + 0.5f;
+  float backY = backBtn->cy / layout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 202, okX,
+                                       okY));
+  CHECK(state.visible);
+  CHECK(TouchControls_ConsumeFreshTap(&state));
+  TouchControls_Evaluate(&state, &cfg, &layout);
+  CHECK(!state.output.uiConfirm);
+  CHECK(!state.output.uiBack);
+  // Sliding the same show-only finger onto Back still must not press it
+  TouchControls_HandleFingerMotion(&state, &layout, 1, SDL_TOUCH_DEVICE_DIRECT,
+                                   "", 202, backX, backY);
+  TouchControls_Evaluate(&state, &cfg, &layout);
+  CHECK(!state.output.uiBack);
+  // Lifting and tapping Confirm once visible DOES register
+  TouchControls_HandleFingerUp(&state, 1, 202);
+  TouchControls_Evaluate(&state, &cfg, &layout);
+  CHECK(!state.output.uiConfirm);
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 203, okX,
+                                       okY));
+  TouchControls_Evaluate(&state, &cfg, &layout);
+  CHECK(state.output.uiConfirm);
+  TouchControls_HandleFingerUp(&state, 1, 203);
+
+  // Same show-only guard in Racing: revealing touch over Gas does not press Gas,
+  // while revealing touch directly on the WheelStick claims & steers immediately.
+  TouchLayout raceLayout;
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Racing,
+                              &cfg, &raceLayout);
+  TouchControls_Hide(&state);
+  const TouchButtonSpec *gasBtn = FindButton(&raceLayout, kTouchControl_Gas);
+  CHECK(gasBtn != NULL);
+  float gasX = gasBtn->cx / raceLayout.logicalWidth + 0.5f;
+  float gasY = gasBtn->cy / raceLayout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 204, gasX,
+                                       gasY));
+  CHECK(state.visible);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(!state.output.gas);
+  TouchControls_HandleFingerUp(&state, 1, 204);
+
+  TouchControls_Hide(&state);
+  float stickX = raceLayout.stick.restX / raceLayout.logicalWidth + 0.5f;
+  float stickY = raceLayout.stick.restY / raceLayout.logicalHeight + 0.5f;
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 205, stickX,
+                                       stickY));
+  CHECK(state.visible);
+  CHECK(state.stickFingerActive);
+  TouchControls_HandleFingerMotion(&state, &raceLayout, 1,
+                                   SDL_TOUCH_DEVICE_DIRECT, "", 205,
+                                   stickX + 0.25f, stickY);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(state.output.steerX > 0.99f);
+  TouchControls_HandleFingerUp(&state, 1, 205);
+
+  // Mode OFF suppresses the Racing overlay, while keeping Menu-context direct
+  // touches active so touch-only phones/tablets are never stranded in menus.
+  TouchControls_Hide(&state);
   cfg.overlayMode = kTouchOverlayMode_Off;
-  CHECK(!TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
-                                        SDL_TOUCH_DEVICE_DIRECT, "", 202, 0.5f,
+  CHECK(!TouchControls_HandleFingerDown(&state, &cfg, &raceLayout, 1,
+                                        SDL_TOUCH_DEVICE_DIRECT, "", 206, 0.5f,
                                         0.5f));
   CHECK(!state.visible);
+  CHECK(!TouchControls_ConsumeFreshTap(&state));
+
+  // Direct touch in Menu context still reveals the Menu overlay and sets fresh tap
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 207, 0.5f,
+                                       0.5f));
+  CHECK(state.visible);
+  CHECK(TouchControls_ConsumeFreshTap(&state));
+  TouchControls_HandleFingerUp(&state, 1, 207);
+  // Second tap on Menu Confirm navigates normally even with overlayMode == Off
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 208, okX,
+                                       okY));
+  TouchControls_Evaluate(&state, &cfg, &layout);
+  CHECK(state.visible);
+  CHECK(state.output.uiConfirm);
+  // Entering Racing while Off immediately hides the overlay and clears outputs
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(!state.visible);
+  CHECK(!state.output.uiConfirm);
+  CHECK(!state.output.gas);
 }
 
 static void TestMenuAndRacingContexts(void) {
@@ -186,6 +276,14 @@ static void TestMenuAndRacingContexts(void) {
   CHECK(FindButton(&menuLayout, kTouchControl_MenuConfirm) != NULL);
   CHECK(FindButton(&menuLayout, kTouchControl_MenuBack) != NULL);
   CHECK(FindButton(&menuLayout, kTouchControl_Gas) == NULL);
+
+  // Reveal overlay first (the activating tap is show-only for buttons)
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &menuLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 90, 0.5f,
+                                       0.5f));
+  TouchControls_HandleFingerUp(&state, 1, 90);
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
+  CHECK(state.visible);
 
   // Exact hitbox alignment: touching OK's exact rendered center triggers uiConfirm
   const TouchButtonSpec *okBtn = FindButton(&menuLayout, kTouchControl_MenuConfirm);
@@ -305,6 +403,13 @@ static void TestFloatingStickArrowsAndAutoGas(void) {
   const TouchButtonSpec *rightBtn = FindButton(&layout, kTouchControl_DirRight);
   CHECK(leftBtn != NULL && rightBtn != NULL);
 
+  // Reveal overlay before tapping arrow buttons
+  CHECK(TouchControls_HandleFingerDown(&state, &arrowCfg, &layout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 59, 0.5f,
+                                       0.5f));
+  TouchControls_HandleFingerUp(&state, 1, 59);
+  TouchControls_Evaluate(&state, &arrowCfg, &layout);
+
   float lx = leftBtn->cx / layout.logicalWidth + 0.5f;
   float ly = leftBtn->cy / layout.logicalHeight + 0.5f;
   CHECK(TouchControls_HandleFingerDown(&state, &arrowCfg, &layout, 1,
@@ -337,6 +442,13 @@ static void TestSameFrameTapCrossDeviceAndPruning(void) {
                               &menuLayout);
   TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Racing,
                               &cfg, &raceLayout);
+
+  // Reveal overlay first so the same-frame tap test exercises an active overlay
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &menuLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 99, 0.5f,
+                                       0.5f));
+  TouchControls_HandleFingerUp(&state, 1, 99);
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
 
   // 1. Same-frame FINGER_DOWN + FINGER_UP tap must register for one evaluation
   const TouchButtonSpec *okBtn = FindButton(&menuLayout, kTouchControl_MenuConfirm);
