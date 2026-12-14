@@ -15,6 +15,7 @@
 #include "net_validation.h"
 #include "cpu_fill.h"
 #include "miscscreens.h"
+#include "netlab.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
@@ -1798,6 +1799,13 @@ void ResetClientHostRing(void)
 	sLastHostArrivalTick = TickCount();
 }
 
+#if CMR_NETLAB
+int NetLab_ClientBufferedHostFrames(void)
+{
+	return (sClientHostRing.tail - sClientHostRing.head + CLIENT_HOST_RING_SIZE) % CLIENT_HOST_RING_SIZE;
+}
+#endif
+
 //
 // Drain every readable host message into the ring (non-blocking). We only pull from the
 // socket while the ring has space, so a host control packet is never dropped (TCP
@@ -2139,6 +2147,7 @@ void Host_ConsumeClientInputs(void)
 
 		HostClientInputState* S = &sLastApplied[i];
 		int D = sDepth[i].targetDepth;
+		NetLab_HostClientDepth(i, D);
 		if (D < 1) D = 1;
 
 				/* DISCARD STALE PACKETS (dups / already-consumed pre-roll) */
@@ -2153,6 +2162,7 @@ void Host_ConsumeClientInputs(void)
 		{
 					/* ---- SUBSTITUTE (underrun): hold last real input, never advance the ack ---- */
 
+			NetLab_HostSubstituted(i);
 			gPlayerInfo[i].controlBits		= S->valid ? S->controlBits : 0;
 			gPlayerInfo[i].controlBits_New	= 0;								// no new edges while silent
 			gPlayerInfo[i].analogSteering	= S->valid ? S->analogSteering : (OGLVector2D){0,0};
@@ -2182,6 +2192,7 @@ void Host_ConsumeClientInputs(void)
 					/* ---- COALESCE down to D: OR-merge per-step edges, apply the newest ---- */
 
 			int toPop = B - D;
+			NetLab_HostCoalesced(i, toPop - 1);
 			uint32_t prev = S->controlBits;
 			uint32_t merged = 0;
 			NetClientControlInfoMessageType last;

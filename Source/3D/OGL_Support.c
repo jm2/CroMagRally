@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "netlab.h"
 #include "ogl_renderer_math.h"
 #include "pillarbox.h"
 #include "stb_image.h"
@@ -1400,6 +1401,7 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
 #else
   SDL_GL_SwapWindow(gSDLWindow); // end render loop
 #endif
+  NetLab_AfterSwap();
 }
 
 /********************** OGL: GET CURRENT VIEWPORT ********************/

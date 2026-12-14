@@ -1,0 +1,13 @@
+# The network test bed's image (netlab.py image): what building the game and running it
+# headless on Mesa's software renderer need, and Python for the impairment proxy. The
+# source tree is mounted, not copied, so the image only changes with these packages.
+ARG BASE=docker.io/library/ubuntu:24.04
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cmake make g++ python3 ca-certificates \
+        libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+        libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+        libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libegl-mesa0 libgl1-mesa-dri \
+        libdbus-1-dev libudev-dev libwayland-dev \
+    && rm -rf /var/lib/apt/lists/*

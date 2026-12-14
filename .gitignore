@@ -2,6 +2,7 @@ build*/
 cmake-build-*/
 cache/
 __pycache__/
+netlab-out/
 # Legacy/downloaded SDL layouts. The source checkout at extern/SDL3 is a submodule.
 extern/SDL
 extern/SDL3-*
