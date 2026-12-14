@@ -609,6 +609,30 @@ static void TestHostControlValidation(void)
 	assert(NetValidateHostControlPayload(&message, 4, 4));
 }
 
+// A substituted frame deepens a client's input queue once per underrun, never past the
+// wire cap, and not at all before its first real input.
+static void TestUnderrunDepth(void)
+{
+	// one 120 ms gap (7 substituted frames) adds one frame, not seven
+	int depth = 2;
+	for (int streak = 1; streak <= 7; streak++)
+		depth = NetDepth_AfterUnderrun(depth, true, streak);
+	assert(depth == 3);
+
+	// each separate gap adds one, up to NET_MAX_INPUT_DEPTH
+	depth = 2;
+	for (int gap = 0; gap < 2 * NET_MAX_INPUT_DEPTH; gap++)
+		for (int streak = 1; streak <= 3; streak++)
+			depth = NetDepth_AfterUnderrun(depth, true, streak);
+	assert(depth == NET_MAX_INPUT_DEPTH);
+
+	// a client still starting its race (no real input yet) is not jitter
+	depth = 2;
+	for (int streak = 1; streak <= 30; streak++)
+		depth = NetDepth_AfterUnderrun(depth, false, streak);
+	assert(depth == 2);
+}
+
 // kEvCpuThrow: which car uses which POW, in which direction.
 static void TestCPUPOWEvents(void)
 {
@@ -949,6 +973,7 @@ int main(void)
 	TestSyncMaskValidation();
 	TestControlValidation();
 	TestHostControlValidation();
+	TestUnderrunDepth();
 	TestCPUPOWEvents();
 	TestDeterministicEventMath();
 	TestCursorClamping();

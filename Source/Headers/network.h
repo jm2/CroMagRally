@@ -95,6 +95,22 @@ _Static_assert(sizeof(NetFrameEvent) == 8, "NetFrameEvent ABI");
 #define NET_MAX_EVENT_LEAD	(NET_MAX_INPUT_DEPTH + 4)
 _Static_assert(NET_INPUT_QUEUE_SIZE <= 256, "queue depth must fit its uint8_t wire field");
 
+// Host, on each frame a client's input is substituted (its queue ran dry): the client's
+// target input-queue depth afterwards. An underrun raises it by one frame once, on its first
+// substituted frame (subStreak 1); the rest of the gap adds nothing. Raising it by a frame per
+// substituted frame turned one 120 ms WiFi stall into the full NET_MAX_INPUT_DEPTH of input
+// lag, held for the 12 s or more it takes to decay (a frame per 2 s), although a deeper queue cannot cover a
+// one-off gap: its inputs are missing whatever the depth, and the backlog that follows is
+// coalesced with no press lost. Recurring gaps still deepen the queue, one frame per gap,
+// until they are covered; steady jitter is the P95 baseline's. Nor does a client that has
+// sent no real input yet (still starting its race) count as jitter.
+static inline int NetDepth_AfterUnderrun(int targetDepth, bool hasRealInput, int subStreak)
+{
+	if (hasRealInput && subStreak == 1 && targetDepth < NET_MAX_INPUT_DEPTH)
+		return targetDepth + 1;
+	return targetDepth;
+}
+
 
 		/* HOST CONTROL INFO MESSAGE (CMR7) */
 

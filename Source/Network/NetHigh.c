@@ -2172,8 +2172,7 @@ void Host_ConsumeClientInputs(void)
 			}
 
 			sInputFlags[i] |= INPUT_FLAG_SUBSTITUTED;
-			if (sDepth[i].targetDepth < NET_MAX_INPUT_DEPTH)
-				sDepth[i].targetDepth++;										// immediate underrun bump
+			sDepth[i].targetDepth = (uint8_t) NetDepth_AfterUnderrun(sDepth[i].targetDepth, S->valid, S->subStreak);	// once per underrun
 			continue;
 		}
 
