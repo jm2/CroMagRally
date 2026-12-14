@@ -242,6 +242,15 @@ if(NOT DEFINED POMME_BUILD_TESTING)
 endif()
 add_subdirectory(extern/Pomme)
 
+# Race simulation tick rate (simtick.h). 120 by default; 60 builds the A/B comparison. Every
+# LAN peer must run the same rate: the protocol tag differs, so mixed builds refuse each other.
+set(CMR_SIM_TICK_HZ "120" CACHE STRING "Race simulation tick rate in Hz: 120, or 60 for the A/B build")
+set_property(CACHE CMR_SIM_TICK_HZ PROPERTY STRINGS 120 60)
+if(NOT CMR_SIM_TICK_HZ MATCHES "^(60|120)$")
+	message(FATAL_ERROR "CMR_SIM_TICK_HZ must be 60 or 120 (got '${CMR_SIM_TICK_HZ}')")
+endif()
+add_compile_definitions(SIM_TICK_HZ=${CMR_SIM_TICK_HZ})	# after SDL and Pomme: the game and its tests only
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 	# Emit DWARF debug info for statically linked SDL3 and Pomme in Apple Release
 	# builds so the sibling CroMagRally.app.dSYM resolves file/line frames inside
@@ -795,7 +804,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 		target_link_libraries(CroMagRallyValidationTests PRIVATE m)
 	endif()
 	add_test(NAME validation COMMAND CroMagRallyValidationTests)
-	add_executable(CroMagRallyGameSimulationTests Tests/GameSimulationTests.c Source/System/GameSimulation.c)
+	add_executable(CroMagRallyGameSimulationTests Tests/GameSimulationTests.c Source/System/GameSimulation.c
+		Source/System/SimTick.c)
 	target_include_directories(CroMagRallyGameSimulationTests PRIVATE ${GAME_GENERATED_INCLUDE_DIR} ${GAME_SRCDIR}/Headers)
 	target_link_libraries(CroMagRallyGameSimulationTests PRIVATE Pomme SDL3::SDL3)
 	if(MSVC)
@@ -809,6 +819,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 	cmr_add_gameplay_test(CroMagRallyFiniteGuardTests finite_guard Tests/FiniteGuardTests.c Source/System/FiniteGuard.c)
 	cmr_add_gameplay_test(CroMagRallyFenceCollisionTests fence_collision Tests/FenceCollisionTests.c Source/Terrain/Fences.c Source/3D/3DMath.c)
 	cmr_add_gameplay_test(CroMagRallyRendererTests renderer Tests/RendererTests.c Source/3D/OGL_RendererMath.c Source/3D/3DMath.c)
+	cmr_add_gameplay_test(CroMagRallyFixedTickTests fixed_tick Tests/FixedTickTests.c Source/System/SimTick.c
+		Source/System/InputState.c)
 	cmr_add_gameplay_test(CroMagRallyTouchControlsTests touch_controls Tests/TouchControlsTests.c Source/System/TouchControls.c)
 	add_executable(CroMagRallyAssetLoaderTests Tests/AssetLoaderTests.c
 		Source/3D/BG3DValidation.c Source/System/LZSSDecode.c)

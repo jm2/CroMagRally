@@ -10,6 +10,7 @@
 
 #include "bones.h"
 #include "game.h"
+#include "interpolation.h"
 #include <stddef.h>
 
 extern int gMyState_ProjectionType;
@@ -634,6 +635,7 @@ void DrawObjects(void) {
                                           theNode->Coord.z, cameraX, cameraZ);
 
       UpdateObjectTransforms(theNode);
+      InterpolationNodeRebuiltForDraw(theNode); // races: draw it between ticks
     }
 
     /************************/
@@ -1087,6 +1089,11 @@ void AttachObject(ObjNode *theNode) {
 out:
 
   theNode->StatusBits &= ~STATUS_BIT_DETACHED;
+
+  // Render interpolation: a node re-attached after a while detached (out-of-range spline
+  // items keep moving) has no start-of-tick snapshot that still holds; draw it as it is
+  // until the next tick snapshots it.
+  theNode->InterpolationFlags = 0;
 }
 
 /***************** IS OBJECT BEING DELETED ****************/

@@ -320,6 +320,9 @@ struct ObjNode
 	float			Health;				// health 0..1
 
 	OGLMatrix4x4		BaseTransformMatrix;	// matrix which contains all of the transforms for the object as a whole
+	OGLMatrix4x4		PrevTransformMatrix;	// render interpolation: BaseTransformMatrix at the start of the latest race tick
+	OGLMatrix4x4		SimTransformMatrix;		// render interpolation: the simulation's matrix while a blended one is swapped in for drawing
+	Byte				InterpolationFlags;		// render interpolation: INTERP_* (Interpolation.c)
 	MOMatrixObject		*BaseTransformObject;	// extra LEGAL object ref to BaseTransformMatrix (other legal ref is kept in BaseGroup)
 	MOGroupObject		*BaseGroup;				// group containing all geometry,etc. for this object (for drawing)
 
