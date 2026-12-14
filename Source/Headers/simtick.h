@@ -58,13 +58,21 @@ float	SimClock_Alpha(const SimClock *clock, double tickSeconds);
 		// A client steps once per host frame (packet) it applies. It plays the frames the
 		// wall clock says are due, holds when none is buffered, and plays off buffered
 		// frames it does not need: quickly past CLIENT_PLAYOUT_MAX_BACKLOG (a stall just
-		// ended), and one extra frame per frame while the backlog stayed above
-		// CLIENT_PLAYOUT_TARGET for a whole window (latency the jitter didn't use). A hold
-		// ends on the first rendered frame that has a host frame, even between the clock's
-		// ticks (a display faster than the tick), rather than on the clock's next tick.
+		// ended), and one extra frame per frame while the backlog stayed above its target
+		// for a whole window (latency the jitter didn't use). A hold ends on the first
+		// rendered frame that has a host frame, even between the clock's ticks (a display
+		// faster than the tick), rather than on the clock's next tick.
+		//
+		// The target, the frames kept in hand against jitter, adapts to the link: it starts at
+		// CLIENT_PLAYOUT_TARGET_MIN (17 ms at a 120 Hz tick, the least latency for a wired LAN),
+		// rises a frame each time a hold begins, up to CLIENT_PLAYOUT_TARGET_MAX (33 ms, what a
+		// 60 Hz tick kept), and gives one back after CLIENT_PLAYOUT_CALM_TICKS without a hold.
+		// On jittery WiFi that shortens each stall's freeze by the extra frames in hand.
 		//
 
-#define	CLIENT_PLAYOUT_TARGET			2								// host frames kept in hand against jitter
+#define	CLIENT_PLAYOUT_TARGET_MIN		2								// host frames kept in hand against jitter, at least...
+#define	CLIENT_PLAYOUT_TARGET_MAX		SIM_TICKS_FROM_60HZ(2)			// ...and at most, after holds (~33 ms)
+#define	CLIENT_PLAYOUT_CALM_TICKS		(5 * SIM_TICK_HZ)				// ticks (~5 s) without a hold that give a frame back
 #define	CLIENT_PLAYOUT_WINDOW			(SIM_TICK_HZ / 4)				// ticks (~250 ms) between backlog trims
 #define	CLIENT_PLAYOUT_MAX_BACKLOG		SIM_TICKS_FROM_60HZ(6)			// more than this (~100 ms) is played off at once
 
@@ -74,6 +82,9 @@ typedef struct
 	int		windowTicks;			// ticks due during this window
 	int		trimOwed;				// surplus frames still to play off
 	int		ticksDue;				// ticks the last plan was for (a resumed hold counts one)
+	int		target;					// host frames to keep in hand now (CLIENT_PLAYOUT_TARGET_MIN.._MAX)
+	int		calmTicks;				// ticks due since a hold last began or the target last fell
+	bool	started;				// a host frame was applied: a hold before the first is the race's start, not jitter
 	bool	holding;				// the clock wanted a frame that wasn't there: the latest tick is drawn as is
 	bool	resuming;				// the last plan ends a hold between the clock's ticks
 } ClientPlayout;

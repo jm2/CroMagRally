@@ -64,12 +64,18 @@ float SimClock_Alpha(const SimClock *clock, double tickSeconds)
 
 /*************************** LAN CLIENT PLAYOUT *******************************/
 
+_Static_assert(CLIENT_PLAYOUT_TARGET_MIN <= CLIENT_PLAYOUT_TARGET_MAX
+			   && CLIENT_PLAYOUT_TARGET_MAX < CLIENT_PLAYOUT_MAX_BACKLOG, "playout target range");
+
 void ClientPlayout_Reset(ClientPlayout *playout)
 {
 	playout->lowWater = INT_MAX;
 	playout->windowTicks = 0;
 	playout->trimOwed = 0;
 	playout->ticksDue = 0;
+	playout->target = CLIENT_PLAYOUT_TARGET_MIN;
+	playout->calmTicks = 0;
+	playout->started = false;
 	playout->holding = false;
 	playout->resuming = false;
 }
@@ -102,10 +108,10 @@ int ClientPlayout_Plan(ClientPlayout *playout, int ticksDue, int buffered, int m
 		int left = buffered - steps;
 		if (left > CLIENT_PLAYOUT_MAX_BACKLOG)
 		{
-			steps += left - CLIENT_PLAYOUT_TARGET;
+			steps += left - playout->target;
 			playout->trimOwed = 0;
 		}
-		else if (playout->trimOwed > 0 && left > CLIENT_PLAYOUT_TARGET)
+		else if (playout->trimOwed > 0 && left > playout->target)
 		{
 			steps++;
 			playout->trimOwed--;
@@ -126,7 +132,7 @@ int ClientPlayout_Plan(ClientPlayout *playout, int ticksDue, int buffered, int m
 
 		if (playout->windowTicks >= CLIENT_PLAYOUT_WINDOW)
 		{
-			playout->trimOwed = playout->lowWater > CLIENT_PLAYOUT_TARGET ? playout->lowWater - CLIENT_PLAYOUT_TARGET : 0;
+			playout->trimOwed = playout->lowWater > playout->target ? playout->lowWater - playout->target : 0;
 			playout->lowWater = INT_MAX;
 			playout->windowTicks = 0;
 		}
@@ -143,12 +149,32 @@ float ClientPlayout_Applied(ClientPlayout *playout, SimClock *clock, double tick
 		if (playout->resuming)
 			clock->owed = 0.0;								// the frame just applied starts its tick now
 		playout->holding = false;
+		playout->started = true;
 	}
 	else if (playout->ticksDue > 0)							// wanted a frame, had none (or only duplicates)
 	{
+		if (!playout->holding && playout->started)			// a hold begins: keep a frame more in hand
+		{
+			if (playout->target < CLIENT_PLAYOUT_TARGET_MAX)
+				playout->target++;
+			playout->calmTicks = 0;
+		}
 		playout->holding = true;
 	}
 	playout->resuming = false;
+
+			/* GIVE A FRAME OF THE RESERVE BACK AFTER A CALM SPELL */
+
+	if (!playout->holding)
+	{
+		playout->calmTicks += playout->ticksDue;
+		if (playout->calmTicks >= CLIENT_PLAYOUT_CALM_TICKS)
+		{
+			playout->calmTicks = 0;
+			if (playout->target > CLIENT_PLAYOUT_TARGET_MIN)
+				playout->target--;
+		}
+	}
 
 	return playout->holding ? 1.0f : SimClock_Alpha(clock, tickSeconds);
 }

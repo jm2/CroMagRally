@@ -237,27 +237,27 @@ static void TestClientPlayout(void)
 
 	ClientPlayout_Reset(&playout);
 	int burst = CLIENT_PLAYOUT_MAX_BACKLOG + 6;
-	CHECK(ClientPlayout_Plan(&playout, 1, burst, 100) == burst - CLIENT_PLAYOUT_TARGET);
+	CHECK(ClientPlayout_Plan(&playout, 1, burst, 100) == burst - CLIENT_PLAYOUT_TARGET_MIN);
 	CHECK(ClientPlayout_Plan(&playout, 1, burst, 3) == 3);
 
 			/* STEADY ARRIVALS WITH SURPLUS LATENCY: TRIMMED DOWN TO THE TARGET, THEN STEADY */
 
 	static const int one[] = {1};
 	ClientPlayout_Reset(&playout);
-	buffered = CLIENT_PLAYOUT_TARGET + 5;
+	buffered = CLIENT_PLAYOUT_TARGET_MIN + 5;
 	stepped = 0;
 	CHECK(Playout(&playout, &buffered, one, 1, 1, 20 * CLIENT_PLAYOUT_WINDOW, &stepped) == 0);
-	CHECK(buffered == CLIENT_PLAYOUT_TARGET);
+	CHECK(buffered == CLIENT_PLAYOUT_TARGET_MIN);
 	CHECK(stepped == 20 * CLIENT_PLAYOUT_WINDOW + 5);
 
 			// ...and the same at 60 Hz rendering (two ticks, two packets a frame).
 
 	static const int two[] = {2};
 	ClientPlayout_Reset(&playout);
-	buffered = CLIENT_PLAYOUT_TARGET + 7;
+	buffered = CLIENT_PLAYOUT_TARGET_MIN + 7;
 	stepped = 0;
 	CHECK(Playout(&playout, &buffered, two, 1, 2, 20 * CLIENT_PLAYOUT_WINDOW, &stepped) == 0);
-	CHECK(buffered == CLIENT_PLAYOUT_TARGET);
+	CHECK(buffered == CLIENT_PLAYOUT_TARGET_MIN);
 
 			/* JITTERY ARRIVALS: THE BACKLOG THE JITTER NEEDS IS KEPT, SO NO HOLDS */
 
@@ -278,6 +278,83 @@ static void TestClientPlayout(void)
 
 	ClientPlayout_Reset(&playout);
 	CHECK(ClientPlayout_Plan(&playout, 0, CLIENT_PLAYOUT_MAX_BACKLOG + 10, SIM_MAX_TICKS_PER_FRAME) == 0);
+}
+
+// One tick of a client drawing a frame a tick: `arrivals` host packets come in, it plans and
+// applies. Returns 1 if it held. No per-frame step cap here (TestClientPlayout covers that),
+// so a stall's burst is played off on the frame it arrives.
+static int PlayoutTick(ClientPlayout *playout, SimClock *clock, int *buffered, int arrivals)
+{
+	*buffered += arrivals;
+	int steps = ClientPlayout_Plan(playout, 1, *buffered, 1000);
+	*buffered -= steps;
+	ClientPlayout_Applied(playout, clock, 1.0 / SIM_TICK_HZ, steps);
+	CHECK(playout->target >= CLIENT_PLAYOUT_TARGET_MIN && playout->target <= CLIENT_PLAYOUT_TARGET_MAX);
+	return steps == 0;
+}
+
+static int PlayoutTicks(ClientPlayout *playout, SimClock *clock, int *buffered, int arrivals, int ticks)
+{
+	int holds = 0;
+	for (int i = 0; i < ticks; i++)
+		holds += PlayoutTick(playout, clock, buffered, arrivals);
+	return holds;
+}
+
+// The frames kept in hand adapt: a hold (a stall the reserve didn't cover) keeps one more,
+// up to CLIENT_PLAYOUT_TARGET_MAX, so a like stall next time freezes that much less; a calm
+// spell gives them back one at a time. (At a 60 Hz tick the range is a single value.)
+static void TestClientPlayoutAdapts(void)
+{
+	ClientPlayout playout;
+	SimClock clock = {0};
+	int buffered = 0;
+	const int raised = CLIENT_PLAYOUT_TARGET_MIN < CLIENT_PLAYOUT_TARGET_MAX
+					 ? CLIENT_PLAYOUT_TARGET_MIN + 1 : CLIENT_PLAYOUT_TARGET_MIN;
+	const int stall = CLIENT_PLAYOUT_MAX_BACKLOG + 2;
+
+			/* WAITING FOR THE HOST'S FIRST FRAME IS THE RACE STARTING, NOT JITTER */
+
+	ClientPlayout_Reset(&playout);
+	CHECK(PlayoutTicks(&playout, &clock, &buffered, 0, 5) == 5);
+	CHECK(playout.target == CLIENT_PLAYOUT_TARGET_MIN);
+	CHECK(PlayoutTicks(&playout, &clock, &buffered, 1, SIM_TICK_HZ) == 0);
+	CHECK(playout.target == CLIENT_PLAYOUT_TARGET_MIN);
+
+			/* A STALL RAISES IT ONCE, HOWEVER LONG; ITS BURST IS PLAYED OFF DOWN TO THE NEW TARGET */
+
+	CHECK(PlayoutTicks(&playout, &clock, &buffered, 0, stall) == stall);
+	CHECK(playout.target == raised);
+	CHECK(PlayoutTick(&playout, &clock, &buffered, stall + 1) == 0);
+	CHECK(buffered == raised);
+
+			// ...so a stall of that many ticks is now covered without a hold.
+
+	CHECK(PlayoutTicks(&playout, &clock, &buffered, 0, raised) == 0);
+	CHECK(PlayoutTick(&playout, &clock, &buffered, raised + 1) == 0);
+	CHECK(playout.target == raised);
+
+			/* A CALM SPELL GIVES THE FRAME BACK, AND THE TRIM PLAYS IT OFF */
+
+	CHECK(PlayoutTicks(&playout, &clock, &buffered, 1, CLIENT_PLAYOUT_CALM_TICKS + 2 * CLIENT_PLAYOUT_WINDOW) == 0);
+	CHECK(playout.target == CLIENT_PLAYOUT_TARGET_MIN);
+	CHECK(buffered == CLIENT_PLAYOUT_TARGET_MIN);
+
+			/* REPEATED STALLS STOP AT THE MAXIMUM */
+
+	for (int i = 0; i < CLIENT_PLAYOUT_TARGET_MAX + 2; i++)
+	{
+		int before = buffered;
+		CHECK(PlayoutTicks(&playout, &clock, &buffered, 0, stall) == stall - before);
+		PlayoutTick(&playout, &clock, &buffered, stall + 1);
+		CHECK(buffered == playout.target);
+	}
+	CHECK(playout.target == CLIENT_PLAYOUT_TARGET_MAX);
+
+			/* A RESET STARTS OVER */
+
+	ClientPlayout_Reset(&playout);
+	CHECK(playout.target == CLIENT_PLAYOUT_TARGET_MIN);
 }
 
 // A client drawing two frames a tick (240 Hz at a 120 Hz tick) whose host packet comes
@@ -435,6 +512,7 @@ int main(void)
 	TestAccumulator();
 	TestEdgeLatch();
 	TestClientPlayout();
+	TestClientPlayoutAdapts();
 	TestClientHoldResume();
 	TestRescaledConstants();
 	TestCoastSteering();
