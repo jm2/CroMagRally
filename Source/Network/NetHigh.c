@@ -217,7 +217,7 @@ typedef struct {
 	float		deltas[JITTER_WINDOW];	// inter-arrival deltas (seconds)
 	int			count, head;			// ring fill / write idx
 	uint8_t		targetDepth;			// D_i, seeded D_init, clamp [1,8]
-	float		decayAccumSec;			// accumulator for 1-frame-per-2s decay
+	float		decayAccumSec;			// time above the baseline since the last decay or underrun
 	double		baselineSec;			// perf-time of last P95 recompute (throttle to <=4Hz)
 	uint8_t		baselineDepth;			// live P95-derived baseline depth (decay floor)
 } HostClientDepthState;
@@ -2079,15 +2079,9 @@ static void Host_UpdateDepth(int i)
 		sDepth[i].baselineSec = now;
 	}
 
-	// Decay one frame per 2s while above the live baseline and above the floor.
-	sDepth[i].decayAccumSec += (float) F;
-	if (sDepth[i].decayAccumSec >= 2.0f
-		&& sDepth[i].targetDepth > sDepth[i].baselineDepth
-		&& sDepth[i].targetDepth > 1)
-	{
-		sDepth[i].targetDepth--;
-		sDepth[i].decayAccumSec = 0.0f;
-	}
+	// Decay one frame per 2s spent above the live baseline (and the floor) with no underrun.
+	sDepth[i].targetDepth = (uint8_t) NetDepth_Decay(sDepth[i].targetDepth, sDepth[i].baselineDepth,
+													 (float) F, &sDepth[i].decayAccumSec);
 }
 
 
@@ -2172,8 +2166,7 @@ void Host_ConsumeClientInputs(void)
 			}
 
 			sInputFlags[i] |= INPUT_FLAG_SUBSTITUTED;
-			if (sDepth[i].targetDepth < NET_MAX_INPUT_DEPTH)
-				sDepth[i].targetDepth++;										// immediate underrun bump
+			sDepth[i].targetDepth = (uint8_t) NetDepth_AfterUnderrun(sDepth[i].targetDepth, S->valid, S->subStreak, &sDepth[i].decayAccumSec);	// once per underrun
 			continue;
 		}
 
