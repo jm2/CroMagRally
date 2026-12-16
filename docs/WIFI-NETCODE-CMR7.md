@@ -56,7 +56,7 @@ HOST FRAME (replaces blocking HostReceive at Main.c:1122-1125 / NetHigh.c:1179-1
 
 CLIENT FRAME (replaces blocking ClientReceive at Main.c:1040 / NetHigh.c:923-974): (1) Net_Pump: drain host packets into a 32-slot ring (~530ms), flush sends. (2) For k=0..K_max−1 (K_max=3): if ring nonempty → consume via Client_InGame_HandleHostControlInfoMessage KEPT VERBATIM (dup-drop, fatal seed check 876-880, dt adoption 870-871, input copy 882-887, 0.2 rubber-band 889-907) → StepGameSimulation(dt from that packet) — bounded catch-up, bit-identical trajectory since each backlogged packet replays its own dt; if empty at k=0 → HOLD-LAST-FRAME (v1): render previous frame again, show subtle net-icon after 250ms (Stage 6 upgrades this to transform-rebuilt visual extrapolation, cap 100ms). (3) WALL-CLOCK INPUT SAMPLER (G1, decoupled from packet consumption): while (now ≥ nextSampleTime && burst<3): ReadKeyboard+GetLocalKeyState (Main.c:1077-1083 machinery), build packet seq=gClientSendCounter[me]++, enqueue; nextSampleTime += 1/gTargetFPS; resync nextSampleTime after >250ms gaps (app suspend). Sender runs during downlink stalls, catch-up, and the pause menu — uplink never goes silent, so a downlink spike is invisible to other players, and TX cadence doubles as the radio keepalive. Crystal drift between client and host clocks (~50ppm) is absorbed by the depth controller. Clients pace on packet availability + vsync; host keeps the spin-cap.
 
-ADAPTIVE DEPTH (per client, host-side): ring of last 128 packet inter-arrival deltas; J_i = P95 deviation from F=1/gTargetFPS; D_i = clamp(ceil(J_i/F)+1, 1, 8). On underrun: D_i = min(8, D_i + 1) on its first substituted frame, once per gap (originally D_i + framesSubstituted, which turned one 120 ms stall into the full 8 frames for 12 s or more; a deeper queue cannot cover a one-off gap, and recurring gaps still add a frame each until covered); no bump before the client's first real input; decay 1 frame per 2s while P99 margin ≥ 1 frame. Seeding: D_init = 2 if Net_GetConnectionHint()==0 else 6 (hint KEPT, NetHigh.c:1277-1357, demoted from global mode switch to per-client seed); client pre-sends D_init duplicate input packets, REPLACING the 30-frame ~500ms pre-roll burst (Main.c:1004-1018, deleted). gUseRedundancy wire flag retired (NetConfigMessage field becomes reserved).
+ADAPTIVE DEPTH (per client, host-side): ring of last 128 packet inter-arrival deltas; J_i = P95 deviation from F=1/gTargetFPS; D_i = clamp(ceil(J_i/F)+1, 1, 8). On underrun: D_i = min(8, D_i + 1) on its first substituted frame, once per gap (originally D_i + framesSubstituted, which turned one 120 ms stall into the full 8 frames for 12 s or more; a deeper queue cannot cover a one-off gap, and recurring gaps still add a frame each until covered); no bump before the client's first real input; decay 1 frame per 2s spent above the live P95 baseline with no underrun (each underrun restarts that clock, and time at the baseline does not count, so a bump holds a full 2 s). Seeding: D_init = 2 if Net_GetConnectionHint()==0 else 6 (hint KEPT, NetHigh.c:1277-1357, demoted from global mode switch to per-client seed); client pre-sends D_init duplicate input packets, REPLACING the 30-frame ~500ms pre-roll burst (Main.c:1004-1018, deleted). gUseRedundancy wire flag retired (NetConfigMessage field becomes reserved).
 
 PAUSE: pauseState rides both messages as today; IsNetGamePaused (NetHigh.c:1551-1567) unchanged; UpdatePausedMenuCallback (Paused.c:142-165) re-pointed to pump/consume + wall-clock sender — full-rate lockstep continues during pause (counters aligned, radios awake); fix the TODO at Paused.c:156 (bail out if net game dies while menu open). JOIN: lobby-only, unchanged (UpdateNetSequence flow); mid-race join explicitly unsupported (deterministic lockstep would need full sim-state snapshots across 6 platforms — out of scope, documented). LEAVE (G3): on PlayerLeft/TCP-death, host does NOT call PlayerUnexpectedlyLeavesGame immediately; it substitutes that player's inputs and broadcasts kEvBecomeBot{playerNum, effectiveFrame=currentHostFrame+D_max+4}; EVERY machine (host included) executes the existing conversion logic (isComputer/isEliminated/pauseState-clear/gNumRealPlayers preserved, NetHigh.c:1513-1545) when its sim reaches effectiveFrame — so the ChooseTaggedPlayer synced RandomRange draw (Player.c:621) lands at the identical point in every RNG stream. Graceful ramp: silence → hold-last ≤0.5s → neutral decay → bot at drop.
 
@@ -643,7 +643,9 @@ for i in 0..MAX_PLAYERS-1:
             // IMPORTANT: do NOT touch S->controlBits -> edge baseline stays = last REAL bits,
             // so a still-held button does not re-fire as a NEW edge on recovery
         sInputFlags[i] |= INPUT_FLAG_SUBSTITUTED
-        sDepth[i].targetDepth = min(8, D + 1)        // immediate underrun bump
+        if S->valid && S->subStreak == 1:            // once per underrun, not per frame
+            sDepth[i].targetDepth = min(8, D + 1)
+            sDepth[i].decayAccumSec = 0              // the bump holds a full decay period
         // do NOT advance lastAppliedSeq; ack stays = last REAL applied
         continue
 
@@ -682,10 +684,12 @@ if now - sDepth[i].baselineFrameTick >= 0.25s:
     Dbase = clamp(ceil(P95 / F) + 1, 1, 8)
     if Dbase > targetDepth: targetDepth = Dbase
     sDepth[i].baselineFrameTick = now
-// decay 1 frame per 2s while not recently bumped and P99 margin >= 1 frame
-sDepth[i].decayAccumSec += F
-if decayAccumSec >= 2.0 && targetDepth > Dbase && targetDepth > 1:
-    targetDepth--; decayAccumSec = 0
+// decay 1 frame per 2s spent above the baseline since the last underrun (NetDepth_Decay)
+if targetDepth <= Dbase || targetDepth <= 1:
+    decayAccumSec = 0                                // calm at the baseline is no credit
+else:
+    decayAccumSec += F
+    if decayAccumSec >= 2.0: targetDepth--; decayAccumSec = 0
 
 ### SampleAndSendLocalInput(outSchedulePause)  (client Step 3; G1)
 now = perfNow(); F = (gTargetFPS>0)? 1.0/gTargetFPS : 1.0/60.0

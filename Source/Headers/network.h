@@ -104,11 +104,35 @@ _Static_assert(NET_INPUT_QUEUE_SIZE <= 256, "queue depth must fit its uint8_t wi
 // coalesced with no press lost. Recurring gaps still deepen the queue, one frame per gap,
 // until they are covered; steady jitter is the P95 baseline's. Nor does a client that has
 // sent no real input yet (still starting its race) count as jitter.
-static inline int NetDepth_AfterUnderrun(int targetDepth, bool hasRealInput, int subStreak)
+// Each underrun also restarts the decay clock (*decaySec, see NetDepth_Decay), so its frame
+// holds a full NET_DEPTH_DECAY_SEC after the gap rather than going on the first packet back.
+static inline int NetDepth_AfterUnderrun(int targetDepth, bool hasRealInput, int subStreak, float* decaySec)
 {
-	if (hasRealInput && subStreak == 1 && targetDepth < NET_MAX_INPUT_DEPTH)
-		return targetDepth + 1;
-	return targetDepth;
+	if (!hasRealInput || subStreak != 1)
+		return targetDepth;
+	*decaySec = 0.0f;
+	return (targetDepth < NET_MAX_INPUT_DEPTH) ? targetDepth + 1 : targetDepth;
+}
+
+#define NET_DEPTH_DECAY_SEC	2.0f
+
+// Host, on each frame a client's real input is consumed (dt = one frame): the client's target
+// depth after the slow decay toward its live P95 baseline, a frame per NET_DEPTH_DECAY_SEC spent
+// above it with no underrun. Time at the baseline (or at depth 1) does not count and clears
+// the clock: when it counted, the clock sat past 2 s after any calm stretch, and the first
+// packet after a stall took the underrun's frame straight back.
+static inline int NetDepth_Decay(int targetDepth, int baselineDepth, float dt, float* decaySec)
+{
+	if (targetDepth <= baselineDepth || targetDepth <= 1)
+	{
+		*decaySec = 0.0f;
+		return targetDepth;
+	}
+	*decaySec += dt;
+	if (*decaySec < NET_DEPTH_DECAY_SEC)
+		return targetDepth;
+	*decaySec = 0.0f;
+	return targetDepth - 1;
 }
 
 

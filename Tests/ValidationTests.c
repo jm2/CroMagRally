@@ -613,24 +613,83 @@ static void TestHostControlValidation(void)
 // wire cap, and not at all before its first real input.
 static void TestUnderrunDepth(void)
 {
+	float clock = 0.0f;
+
 	// one 120 ms gap (7 substituted frames) adds one frame, not seven
 	int depth = 2;
 	for (int streak = 1; streak <= 7; streak++)
-		depth = NetDepth_AfterUnderrun(depth, true, streak);
+		depth = NetDepth_AfterUnderrun(depth, true, streak, &clock);
 	assert(depth == 3);
 
 	// each separate gap adds one, up to NET_MAX_INPUT_DEPTH
 	depth = 2;
 	for (int gap = 0; gap < 2 * NET_MAX_INPUT_DEPTH; gap++)
 		for (int streak = 1; streak <= 3; streak++)
-			depth = NetDepth_AfterUnderrun(depth, true, streak);
+			depth = NetDepth_AfterUnderrun(depth, true, streak, &clock);
 	assert(depth == NET_MAX_INPUT_DEPTH);
 
 	// a client still starting its race (no real input yet) is not jitter
 	depth = 2;
+	clock = 1.5f;
 	for (int streak = 1; streak <= 30; streak++)
-		depth = NetDepth_AfterUnderrun(depth, false, streak);
+		depth = NetDepth_AfterUnderrun(depth, false, streak, &clock);
+	assert(depth == 2 && clock == 1.5f);
+}
+
+// One frame of host input consumption for a client: an underrun (substituted frame) or a real
+// packet, as Host_ConsumeClientInputs drives the two depth helpers.
+static int DepthFrame(int depth, int baseline, bool underrun, int* streak, float* clock)
+{
+	const float frame = 1.0f / 60.0f;
+	if (underrun)
+		return NetDepth_AfterUnderrun(depth, true, ++*streak, clock);
+	*streak = 0;
+	return NetDepth_Decay(depth, baseline, frame, clock);
+}
+
+static void TestDepthDecay(void)
+{
+	const int decayFrames = (int) (NET_DEPTH_DECAY_SEC * 60.0f + 0.5f);
+	int streak = 0;
+	float clock = 0.0f;
+
+	// calm at the baseline: no decay, and the calm does not pre-charge the clock
+	int depth = 2;
+	for (int f = 0; f < 10 * 60; f++)
+		depth = DepthFrame(depth, 2, false, &streak, &clock);
+	assert(depth == 2 && clock == 0.0f);
+
+	// a 120 ms stall raises the depth a frame, which holds a full decay period afterwards
+	for (int f = 0; f < 7; f++)
+		depth = DepthFrame(depth, 2, true, &streak, &clock);
+	assert(depth == 3);
+	for (int f = 0; f < decayFrames - 2; f++)
+		depth = DepthFrame(depth, 2, false, &streak, &clock);
+	assert(depth == 3);
+	for (int f = 0; f < 4; f++)
+		depth = DepthFrame(depth, 2, false, &streak, &clock);
 	assert(depth == 2);
+
+	// gaps closer together than the decay period keep deepening the queue, one frame each
+	for (int gap = 0; gap < 3; gap++)
+	{
+		for (int f = 0; f < 5; f++)
+			depth = DepthFrame(depth, 2, true, &streak, &clock);
+		for (int f = 0; f < decayFrames - 10; f++)
+			depth = DepthFrame(depth, 2, false, &streak, &clock);
+	}
+	assert(depth == 5);
+
+	// then, gaps over, a frame per decay period back to the baseline and no lower
+	for (int f = 0; f < 3 * decayFrames + 30; f++)
+		depth = DepthFrame(depth, 2, false, &streak, &clock);
+	assert(depth == 2);
+	for (int f = 0; f < 10 * decayFrames; f++)
+		depth = DepthFrame(depth, 2, false, &streak, &clock);
+	assert(depth == 2);
+
+	// depth 1 is the floor, even with a baseline of 0
+	assert(NetDepth_Decay(1, 0, 10.0f, &clock) == 1 && clock == 0.0f);
 }
 
 // kEvCpuThrow: which car uses which POW, in which direction.
@@ -974,6 +1033,7 @@ int main(void)
 	TestControlValidation();
 	TestHostControlValidation();
 	TestUnderrunDepth();
+	TestDepthDecay();
 	TestCPUPOWEvents();
 	TestDeterministicEventMath();
 	TestCursorClamping();
