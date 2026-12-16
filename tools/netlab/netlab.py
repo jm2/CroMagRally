@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import socket
 import statistics
@@ -118,10 +119,17 @@ def sh(*args, check=True):
     return (r.stdout or "").strip()
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def free_ports(n):
+    """n distinct free loopback ports: each socket stays bound until all are picked, so the
+    system cannot hand the same port out twice."""
+    socks = [socket.socket() for _ in range(n)]
+    try:
+        for s in socks:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
 
 
 # ---------------------------------------------------------------- runtimes
@@ -135,6 +143,7 @@ class Runtime:
         self.container = name != "none"
         self.cpu_list = sorted(os.sched_getaffinity(0))
         self.notes = []
+        self.mounts = [TREE]                                  # read-only in every peer's container
         if not self.container:
             self.can_pin = shutil.which("taskset") is not None
             self.can_quota = False
@@ -184,18 +193,23 @@ class Runtime:
 class Peer:
     """A game instance or the proxy: its output is collected as it arrives."""
 
-    def __init__(self, rt, name, argv, out, cpu=None, cpus=None, env=None):
+    def __init__(self, rt, label, argv, out, cpu=None, cpus=None, env=None):
         self.rt = rt
-        self.name = name
+        self.label = label                                    # host, client1, wan: in results and file names
+        self.name = f"netlab-{label}" if rt.container else label   # the container's name
         self.lines, self.stamped = [], []
         self.epoch = time.monotonic()
         self.events = {}
+        self.eof = False
+        self.lock = threading.Lock()                          # lines, events and eof: the reader thread's too
         env = dict(env or {})
         if rt.container:
-            rt.remove(name)
-            cmd = [rt.name, "run", "--rm", "--name", name, "--network", NETWORK, "--shm-size", "256m",
-                   "--security-opt", "label=disable",          # no SELinux relabeling of the source tree
-                   "-v", f"{TREE}:{TREE}:ro", "-v", f"{out}:{out}", "-w", str(out)]
+            rt.remove(self.name)
+            cmd = [rt.name, "run", "--rm", "--name", self.name, "--network", NETWORK, "--shm-size", "256m",
+                   "--security-opt", "label=disable"]         # no SELinux relabeling of the source tree
+            for m in rt.mounts:
+                cmd += ["-v", f"{m}:{m}:ro"]
+            cmd += ["-v", f"{out}:{out}", "-w", str(out)]
             if cpu is not None and rt.can_pin:
                 cmd += ["--cpuset-cpus", rt.cpu(cpu)]
             if cpus and rt.can_quota:
@@ -214,19 +228,30 @@ class Peer:
 
     def _read(self):
         for line in self.process.stdout:
-            self.lines.append(line)
-            self.stamped.append(f"{time.monotonic() - self.epoch:7.2f} {line}")
-            for key, ev in list(self.events.items()):
-                if key in line:
-                    ev.set()
-        for ev in list(self.events.values()):
+            with self.lock:
+                self.lines.append(line)
+                self.stamped.append(f"{time.monotonic() - self.epoch:7.2f} {line}")
+                ready = [ev for key, ev in self.events.items() if key in line]
+            for ev in ready:
+                ev.set()
+        with self.lock:
+            self.eof = True
+            ready = list(self.events.values())
+        for ev in ready:
             ev.set()
 
     def wait_for(self, text, timeout):
-        ev = self.events.setdefault(text, threading.Event())
-        if not any(text in l for l in self.lines):
-            ev.wait(timeout)
-        return any(text in l for l in self.lines)
+        """Whether the peer printed text within timeout; False at once if it has already
+        exited without printing it."""
+        with self.lock:
+            if any(text in l for l in self.lines):
+                return True
+            if self.eof:
+                return False
+            ev = self.events.setdefault(text, threading.Event())
+        ev.wait(timeout)
+        with self.lock:
+            return any(text in l for l in self.lines)
 
     def address(self):
         return self.rt.ip(self.name) if self.rt.container else "127.0.0.1"
@@ -254,15 +279,15 @@ class Peer:
         return "".join(self.lines)
 
 
-def game_peer(rt, name, binary, spec, args, out):
-    home = out / f"home-{name}"
+def game_peer(rt, label, binary, spec, args, out):
+    home = out / f"home-{label}"
     home.mkdir(exist_ok=True)
     env = dict(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", LIBGL_ALWAYS_SOFTWARE="1",
                LP_NUM_THREADS="1", XDG_CONFIG_HOME=str(home), XDG_CACHE_HOME=str(home),
-               CMR_NETLAB_TRACE=str(out / f"{name}.trace"), CMR_NETLAB_HZ=str(spec.get("hz", 0)))
+               CMR_NETLAB_TRACE=str(out / f"{label}.trace"), CMR_NETLAB_HZ=str(spec.get("hz", 0)))
     if spec.get("norender"):
         env["CMR_NETLAB_NORENDER"] = "1"
-    return Peer(rt, name, [str(binary), *args], out, spec["cpu"], spec.get("cpus"), env)
+    return Peer(rt, label, [str(binary), *args], out, spec["cpu"], spec.get("cpus"), env)
 
 
 # ---------------------------------------------------------------- trace analysis
@@ -366,20 +391,21 @@ def analyze(name, trace, tick_hz, race_frames, host_ticks=None):
                 res["lag_ms_max"] = round(max(lag), 1)
     else:                                                     # the host: its clients' input queues
         frame_ms = 1000.0 / tick_hz
-        half = [f for f in body if f[1] > race_frames // 2]
+        half = [f for f in body if f[1] > race_frames // 2]   # empty if the race stopped early
         per = {}
         for i in range(min(len(body[0][10]), len(body[-1][10]))):
             first, last = body[0][10][i], body[-1][10][i]
-            h0, h1 = half[0][10][i], half[-1][10][i]
             depths = [f[10][i][3] for f in body]
-            per[f"p{i + 2}"] = {
+            v = per[f"p{i + 2}"] = {
                 "substituted_ms": round((last[0] - first[0]) * frame_ms),
                 "coalesced_away_ms": round((last[2] - first[2]) * frame_ms),
                 "depth_ms_p50": round(pct(depths, 0.5) * frame_ms, 1),
                 "depth_ms_max": round(max(depths) * frame_ms, 1),
-                "second_half_substituted_ms": round((h1[0] - h0[0]) * frame_ms),
-                "second_half_depth_ms_p50": round(pct([f[10][i][3] for f in half], 0.5) * frame_ms, 1),
             }
+            if half:
+                h0, h1 = half[0][10][i], half[-1][10][i]
+                v["second_half_substituted_ms"] = round((h1[0] - h0[0]) * frame_ms)
+                v["second_half_depth_ms_p50"] = round(pct([f[10][i][3] for f in half], 0.5) * frame_ms, 1)
         res["client_inputs"] = per
     return res
 
@@ -423,10 +449,12 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
     peers, proxy = [], None
     result = {"scenario": scenario_name, "doc": sc["doc"], "build": str(build), "seconds": seconds,
               "runtime": rt.name, "notes": rt.notes, "pass": False, "problems": []}
-    prefix = "netlab-" if rt.container else ""
     try:
-        game_port = GAME_PORT if rt.container else free_port()
-        host = game_peer(rt, f"{prefix}host", binary, sc["host"],
+        # Containers each have their own address; plain processes share loopback.
+        ports = ([GAME_PORT] + [PROXY_PORT + i for i in range(1, len(sc["clients"]) + 1)] if rt.container
+                 else free_ports(1 + len(sc["clients"])))
+        game_port = ports[0]
+        host = game_peer(rt, "host", binary, sc["host"],
                          ["--host", "--track", "1", "--port", str(game_port), "--no-vsync",
                           "--smoke-test-frames", str(frames), "--smoke-net-players", str(1 + len(sc["clients"]))],
                          out)
@@ -438,19 +466,19 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
         links = []
         for i, c in enumerate(sc["clients"], 1):
             profile = LINKS[c["link"]]
-            links.append({"listen": PROXY_PORT + i if rt.container else free_port(),
+            links.append({"listen": ports[i],
                           "bind": "0.0.0.0" if rt.container else "127.0.0.1",
                           "target": [host_addr, game_port], "seed": i, "up": profile, "down": profile})
         (out / "proxy.json").write_text(json.dumps(links, indent=1))
         python = ["python3"] if rt.container else [sys.executable, "-I"]
-        proxy = Peer(rt, f"{prefix}wan", [*python, "-u", str(TOOLS / "wanproxy.py"), str(out / "proxy.json")],
+        proxy = Peer(rt, "wan", [*python, "-u", str(TOOLS / "wanproxy.py"), str(out / "proxy.json")],
                      out, cpu=3)
         if not proxy.wait_for("PROXY READY", 30):
             raise RuntimeError("the proxy failed:\n" + proxy.output)
         wan_addr = proxy.address()
 
         for i, c in enumerate(sc["clients"], 1):
-            peers.append(game_peer(rt, f"{prefix}client{i}", binary, c,
+            peers.append(game_peer(rt, f"client{i}", binary, c,
                                    ["--join-address", f"{wan_addr}:{links[i - 1]['listen']}", "--no-vsync",
                                     "--smoke-test-frames", str(frames)], out))
         for p in peers:
@@ -465,19 +493,23 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
     finally:
         for p in peers + ([proxy] if proxy else []):
             p.stop()
-            (out / f"{p.name}.log").write_text("".join(p.stamped))
+            (out / f"{p.label}.log").write_text("".join(p.stamped))
         result["wall_s"] = round(time.monotonic() - started, 1)
 
-    host_trace = load_trace(out / f"{prefix}host.trace")
-    if host_trace:
+    # Measurements: a trace that cannot be analyzed is recorded as such, never lost with the run.
+    host_trace = load_trace(out / "host.trace")
+    if host_trace and peers:
         tick_hz = int(host_trace["info"].get("tick_hz", tick_hz))
         host_ticks = tick_times(host_trace["frames"])
         result["tick_hz"] = tick_hz
         result["peers"] = []
         for p, spec in zip(peers, [sc["host"], *sc["clients"]]):
-            trace = host_trace if p is host else load_trace(out / f"{p.name}.trace")
-            a = analyze(p.name, trace, tick_hz, frames, None if p is host else host_ticks) if trace \
-                else {"name": p.name, "error": "no trace (is the build -DCMR_NETLAB=ON?)"}
+            trace = host_trace if p is peers[0] else load_trace(out / f"{p.label}.trace")
+            try:
+                a = analyze(p.label, trace, tick_hz, frames, None if p is peers[0] else host_ticks) if trace \
+                    else {"name": p.label, "error": "no trace (is the build -DCMR_NETLAB=ON?)"}
+            except Exception as e:
+                a = {"name": p.label, "error": f"analysis failed: {type(e).__name__}: {e}"}
             a.update(player=int(trace["info"].get("me", -1)) + 1 if trace else 0,
                      display_hz=spec.get("hz", 0), cpus=spec.get("cpus", 1),
                      link=spec.get("link", "-"), norender=bool(spec.get("norender")))
@@ -495,7 +527,7 @@ def summarize(r):
         if "error" in p:
             out.append(f"  {p['name']}: {p['error']}")
             continue
-        line = (f"  {p['name']:<16} p{p['player']} {'null' if p['norender'] else 'GL  '} {p['display_hz']:>3} Hz "
+        line = (f"  {p['name']:<8} p{p['player']} {'null' if p['norender'] else 'GL  '} {p['display_hz']:>3} Hz "
                 f"link {p['link']:<7} fps {p['fps']:>6} frame p50/p99/max {p['frame_ms_p50']}/"
                 f"{p['frame_ms_p99']}/{p['frame_ms_max']} ms sim-rate {p['sim_rate']} "
                 f"judder rms/p99 {p['judder_rms_ms']}/{p['judder_p99_ms']} ms frozen {p['frozen_frames']}")
@@ -523,6 +555,8 @@ def compare(paths):
         entry["runs"] += 1
         entry["pass"] += r["pass"]
         peers = [p for p in r.get("peers", []) if "error" not in p]
+        for p in peers:                                      # results from before names lost their prefix
+            p["name"] = p["name"].removeprefix("netlab-")
         by_player = {f"p{p['player']}": p for p in peers}
         for p in peers:
             if "hold_ms" in p:
@@ -539,13 +573,13 @@ def compare(paths):
     for (scenario, build), e in sorted(rows.items()):
         lines.append(f"\n## {scenario} {build}: {e['pass']}/{e['runs']} pass")
         for name, ps in sorted(e["clients"].items()):
-            lines.append(f"  {name:<16} {ps[0]['display_hz']:>3} Hz {ps[0]['link']:<7}: holds {m([p['hold_ms'] for p in ps])} ms "
+            lines.append(f"  {name:<8} {ps[0]['display_hz']:>3} Hz {ps[0]['link']:<7}: holds {m([p['hold_ms'] for p in ps])} ms "
                          f"in {m([p['hold_episodes'] for p in ps])}, behind host p50 {m([p.get('lag_ms_p50', float('nan')) for p in ps])} "
                          f"p95 {m([p.get('lag_ms_p95', float('nan')) for p in ps])} ms, judder rms "
                          f"{m([p['judder_rms_ms'] for p in ps])} ms, fps {m([p['fps'] for p in ps])}")
         for name, vs in sorted(e["inputs"].items()):
             lines.append(f"  host <- {name:<10}: substituted {m([v['substituted_ms'] for v in vs])} ms, queue depth p50 "
-                         f"{m([v['depth_ms_p50'] for v in vs])} ms (second half {m([v['second_half_depth_ms_p50'] for v in vs])}), "
+                         f"{m([v['depth_ms_p50'] for v in vs])} ms (second half {m([v.get('second_half_depth_ms_p50', float('nan')) for v in vs])}), "
                          f"max {m([v['depth_ms_max'] for v in vs])} ms")
     return "\n".join(lines)
 
@@ -563,14 +597,19 @@ def build_image(rt, base):
 
 
 def build_game(rt, build, jobs):
-    script = (f"cmake -S {TREE} -B {build} -DCMR_NETLAB=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=OFF"
-              f" && cmake --build {build} --target CroMagRally --parallel {jobs}")
+    q = shlex.quote
+    script = (f"cmake -S {q(str(TREE))} -B {q(str(build))} -DCMR_NETLAB=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo"
+              f" -DBUILD_TESTING=OFF && cmake --build {q(str(build))} --target CroMagRally --parallel {int(jobs)}")
     if not rt.container:
         if subprocess.run(["sh", "-c", script]).returncode != 0:
             sys.exit("the build failed")
         return
-    # Build in the image the peers run in, so the binary matches its libraries.
+    # Build in the image the peers run in, so the binary matches its libraries. A build
+    # directory outside the tree is mounted too, or the build would vanish with the container.
     cmd = [rt.name, "run", "--rm", "--security-opt", "label=disable", "-v", f"{TREE}:{TREE}", "-w", str(TREE)]
+    if not build.is_relative_to(TREE):
+        build.mkdir(parents=True, exist_ok=True)
+        cmd += ["-v", f"{build}:{build}"]
     if rt.name == "docker":
         cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]  # rootless Podman maps root to you already
     if subprocess.run(cmd + [IMAGE, "sh", "-c", script]).returncode != 0:
@@ -611,6 +650,8 @@ def main():
 
     rt = Runtime(a.runtime or default_runtime())
     build = (TREE / a.build).resolve()
+    if not build.is_relative_to(TREE):
+        rt.mounts.append(build)
     if a.command == "image":
         build_image(rt, a.base)
         return 0

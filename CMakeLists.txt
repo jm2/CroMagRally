@@ -339,6 +339,10 @@ if(CMR_USE_GLES3)
 endif()
 
 if(CMR_NETLAB)
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		message(FATAL_ERROR "CMR_NETLAB is Linux-only: tools/netlab lines the peers' traces up by "
+			"CLOCK_MONOTONIC, which every process on one Linux machine shares")
+	endif()
 	target_compile_definitions(${GAME_TARGET} PRIVATE CMR_NETLAB=1)
 endif()
 

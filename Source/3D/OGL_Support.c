@@ -736,6 +736,10 @@ void OGL_Boot(void) {
 //
 
 int OGL_GetMonitorRefreshRate(void) {
+  int labHz = NetLab_DisplayHz(); // tools/netlab's emulated display, if any
+  if (labHz > 0)
+    return labHz;
+
 #if defined(CMR_IOS_ANGLE)
   return OGL_Context_ANGLE_GetRefreshRate();
 #else

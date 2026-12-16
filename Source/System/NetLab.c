@@ -21,6 +21,13 @@
 
 #if CMR_NETLAB
 
+// Linux only (CMakeLists.txt): CLOCK_MONOTONIC, shared by every process on the machine, is what
+// lines the peers' traces up. clock_nanosleep is POSIX.1-2008, which the default gnu17 mode
+// declares; this keeps it declared under a strict -std=c17 too, hiding nothing else.
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
+
 #include "game.h"
 #include "netlab.h"
 #include <SDL3/SDL.h>
@@ -60,7 +67,9 @@ static void Init(void)
 	if (path && *path)
 	{
 		sTrace = fopen(path, "w");
-		if (!sTrace)
+		if (sTrace)
+			setvbuf(sTrace, NULL, _IOLBF, 0);		// whole lines on disk: a peer that crashes or is killed keeps its last frames
+		else
 			printf("NetLab: can't write the trace %s\n", path);
 	}
 
@@ -78,6 +87,13 @@ static void Init(void)
 
 
 /*************************** EMULATED DISPLAY *******************************/
+
+int NetLab_DisplayHz(void)
+{
+	Init();
+	return sDisplayHz > 0.0 ? (int) (sDisplayHz + 0.5) : 0;
+}
+
 
 void NetLab_AfterSwap(void)
 {
@@ -100,6 +116,7 @@ bool NetLab_SkipRaceDraw(void)
 	Init();
 	if (!sNullRender)
 		return false;
+	ReleaseUnusedSuperTiles();		// the end of DrawTerrain, as OGL_DrawScene does for a backgrounded app: else the pool fills up
 	SDL_GL_SwapWindow(gSDLWindow);
 	NetLab_AfterSwap();
 	return true;

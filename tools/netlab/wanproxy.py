@@ -7,13 +7,16 @@ CONFIG is a list of links: {"listen": port, "bind": address, "target": [host, po
 "seed": n, "up": profile, "down": profile}. "up" is client->host, "down" host->client,
 "bind" defaults to every address. A profile:
   base_ms     one-way delay added to every chunk
-  jitter_ms   sigma of a half-normal extra delay, redrawn every 4 ms of wall time (so the
-              same link treats a 60 and a 120 packet/s stream alike)
+  jitter_ms   sigma of a half-normal extra delay, redrawn every 4 ms of wall time
   spike_hz    rate of WiFi-style stalls (a Poisson process in time): the link delivers
               nothing for spike_ms [lo, hi], then everything queued at once
-  loss_p      chance per chunk of a lost segment: delivery waits for the retransmit,
-              fast retransmit (rtt_ms + 20..40 ms) or, 1 time in 10, an RTO (200..260 ms)
+  loss_p      chance per chunk (each read the proxy makes, about one game message) of a lost
+              segment: delivery waits for the retransmit, fast retransmit (rtt_ms + 20..40 ms)
+              or, 1 time in 10, an RTO (200..260 ms)
   rtt_ms      round trip used for the retransmit estimate
+Jitter and stalls are drawn in wall time, so a link delays a 60 and a 120 packet/s stream
+alike. Loss is drawn per chunk, as a real link loses segments: a 120 packet/s stream sees
+about twice as many losses per second as a 60 packet/s one, each costing the same delay.
 TCP delivers in order, so a delayed chunk holds every chunk behind it.
 Prints one stats line per direction when a connection closes.
 
@@ -57,7 +60,8 @@ class Direction:
             self.next_spike += self.spike_rng.expovariate(p["spike_hz"])
             self.spikes += 1
         slot = int((now - self.start) / 0.004)
-        jitter = abs(random.Random(hash((self.seed, slot))).gauss(0.0, p.get("jitter_ms", 0.0)))
+        # A str seed goes through SHA-512: the same draws on any Python, whatever PYTHONHASHSEED.
+        jitter = abs(random.Random(f"{self.seed!r}:{slot}").gauss(0.0, p.get("jitter_ms", 0.0)))
         d = p.get("base_ms", 0.0) + jitter
         if p.get("loss_p", 0.0) and r.random() < p["loss_p"]:
             self.losses += 1
@@ -86,26 +90,29 @@ def nodelay(writer):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
 
-async def pump(reader, writer, direction):
+async def pump(reader, writer, direction, source):
+    """Copy reader to writer, delayed as direction says. source is the writer of reader's
+    own connection: when the far end has gone, closing it ends the read below too."""
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
 
     async def sender():
-        while True:
-            item = await queue.get()
-            if item is None:
-                break
-            release, sent, data = item
-            wait = release - loop.time()
-            if wait > 0:
-                await asyncio.sleep(wait)
-            writer.write(data)
-            await writer.drain()
-            direction.delays.append(loop.time() - sent)
         try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                release, sent, data = item
+                wait = release - loop.time()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                writer.write(data)
+                await writer.drain()
+                direction.delays.append(loop.time() - sent)
+        except (ConnectionError, OSError):
+            source.close()                                 # nobody to deliver to: stop reading
+        finally:
             writer.close()
-        except Exception:
-            pass
 
     task = asyncio.create_task(sender())
     try:
@@ -122,10 +129,7 @@ async def pump(reader, writer, direction):
     except (ConnectionError, OSError):
         pass
     queue.put_nowait(None)
-    try:
-        await task
-    except (ConnectionError, OSError):
-        pass
+    await task
 
 
 def make_handler(link, counter):
@@ -144,8 +148,8 @@ def make_handler(link, counter):
         start = asyncio.get_running_loop().time()
         up = Direction(f"link {link['listen']}#{n} up", link.get("up"), random.Random(rng.random()), start)
         down = Direction(f"link {link['listen']}#{n} down", link.get("down"), random.Random(rng.random()), start)
-        await asyncio.gather(pump(client_reader, host_writer, up),
-                             pump(host_reader, client_writer, down))
+        await asyncio.gather(pump(client_reader, host_writer, up, client_writer),
+                             pump(host_reader, client_writer, down, host_writer))
         print(up.stats(), flush=True)
         print(down.stats(), flush=True)
     return handle

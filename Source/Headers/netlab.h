@@ -8,7 +8,8 @@
 //
 //   CMR_NETLAB_TRACE=path	write a line per rendered race frame (format in NetLab.c)
 //   CMR_NETLAB_HZ=rate		emulate a vsync'd display of that rate: after each buffer swap,
-//							wait for the next vblank boundary, as FIFO vsync does
+//							wait for the next vblank boundary, as FIFO vsync does; the game
+//							also reports it as the monitor's refresh rate (lobby negotiation)
 //   CMR_NETLAB_NORENDER=1	race frames swap without drawing: a GPU that costs nothing, so
 //							the emulated display rate is exact on a machine with no GPU
 //
@@ -25,6 +26,7 @@ void	NetLab_RaceFrame(uint32_t simFrameBefore, float alpha, int holding);
 void	NetLab_RaceEnd(void);
 bool	NetLab_SkipRaceDraw(void);
 void	NetLab_AfterSwap(void);
+int		NetLab_DisplayHz(void);						// CMR_NETLAB_HZ, or 0 when not emulating a display
 
 void	NetLab_HostClientDepth(int player, int depth);
 void	NetLab_HostSubstituted(int player);
@@ -39,6 +41,7 @@ static inline void	NetLab_RaceFrame(uint32_t simFrameBefore, float alpha, int ho
 static inline void	NetLab_RaceEnd(void) {}
 static inline bool	NetLab_SkipRaceDraw(void) { return false; }
 static inline void	NetLab_AfterSwap(void) {}
+static inline int	NetLab_DisplayHz(void) { return 0; }
 
 static inline void	NetLab_HostClientDepth(int player, int depth) { (void) player; (void) depth; }
 static inline void	NetLab_HostSubstituted(int player) { (void) player; }

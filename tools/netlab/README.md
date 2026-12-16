@@ -78,21 +78,21 @@ For the host, about each client:
 | Variable | Effect |
 |---|---|
 | `CMR_NETLAB_TRACE=path` | A line per rendered race frame. The format is at the top of `NetLab.c`. |
-| `CMR_NETLAB_HZ=rate` | After each buffer swap, wait for the next vblank boundary of a display at that rate, as FIFO vsync does. |
+| `CMR_NETLAB_HZ=rate` | After each buffer swap, wait for the next vblank boundary of a display at that rate, as FIFO vsync does. The game also reports that rate as its monitor's, so the lobby negotiates the race's frame rate from it. |
 | `CMR_NETLAB_NORENDER=1` | Race frames swap without drawing. Without a GPU, llvmpipe can't hold high refresh rates; this lets the display rate be exact. Leave it off a peer to model a weak GPU. |
 
-In any other build, the hooks are empty inline functions.
+In any other build, the hooks are empty inline functions. The option is Linux-only (CMake stops with an error elsewhere): the traces line up by `CLOCK_MONOTONIC`, which every process on one Linux machine shares. The scripts need Python 3.9 or later.
 
 **The proxy.** `wanproxy.py` is a user-space TCP proxy with seeded, time-based impairments. Kernel `netem` needs root and a kernel built with `sch_netem`, which container and CI kernels often lack. The proxy runs the same rootless, in Docker, or with no runtime.
 
 It terminates TCP, so a lost segment shows up as the retransmit's delay. That is what the game sees over TCP.
 
 **Container runtimes (`podman`, `docker`).** Each peer runs in its own container on a bridge network (`cmrlab`), so each has its own network stack. The containers get:
-- the source tree, mounted read-only at its own path;
+- the source tree, mounted read-only at its own path (and the build directory, if it is outside the tree);
 - the run's output directory, mounted at its own path;
 - `--cpuset-cpus`, and `--cpus` for the scenarios that model a slow CPU.
 
-**No runtime (`--runtime none`).** Peers are processes on 127.0.0.1, on free ports, pinned with `taskset`. Two limits:
+**No runtime (`--runtime none`).** Peers are processes on 127.0.0.1, on free ports (picked together, so no two collide), pinned with `taskset`. Two limits:
 - there are no separate network stacks;
 - CPU quotas aren't applied (the `weak-client` scenario's slow CPU).
 
