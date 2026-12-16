@@ -17,6 +17,8 @@ too machine-dependent to gate on.
 """
 
 import argparse
+import contextlib
+import fcntl
 import glob
 import hashlib
 import json
@@ -106,7 +108,7 @@ SCENARIOS = {
                  dict(hz=60, cpu=2, link="badwifi", **N),
                  dict(hz=60, cpu=3, link="vpn", **N)]),
     "lan-quick": dict(
-        doc="a quick correctness check: three peers on a wired LAN",
+        doc="a quick correctness check: a 60 Hz host, a 144 Hz client on a wired LAN, a 60 Hz one on WiFi",
         host=dict(hz=60, cpu=0, **N),
         clients=[dict(hz=144, cpu=1, link="lan", **N),
                  dict(hz=60, cpu=2, link="wifi", **N)]),
@@ -125,11 +127,27 @@ def short_hash(path):
 
 
 def build_tag(build):
-    """A build's name in output directories: its path in the source tree (build-netlab, or
-    a_b for a/b), else its directory name and a hash of its path. Two builds never share one."""
-    if build.is_relative_to(TREE) and build != TREE:
-        return str(build.relative_to(TREE)).replace(os.sep, "_")
+    """A build's name in output directories: a directory directly in the source tree by its
+    name (build-netlab); any other, deeper in the tree or outside it, by its name and a hash
+    of its full path (build-1a2b3c4d), so two builds don't share one."""
+    if build.parent == TREE:
+        return build.name
     return f"{build.name}-{short_hash(build)}"
+
+
+@contextlib.contextmanager
+def claim(out):
+    """Hold a lock on a run's output directory, whose hash names its containers, so a second
+    run into the same directory stops rather than removing the first one's peers. The kernel
+    drops the lock when its process ends, so a killed run never blocks the next one, which
+    removes the containers it left."""
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / ".netlab.lock", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"{out} is in use by another netlab run: give this one its own --out")
+        yield
 
 
 def free_ports(n):
@@ -694,7 +712,8 @@ def main():
     for rep in range(1, a.repeat + 1):
         for scenario in a.args:
             tag = f"{scenario}-{build_tag(build)}" + (f"-{rep}" if a.repeat > 1 else "")
-            r = run(rt, scenario, build, a.seconds, a.tick_hz, out_root / tag)
+            with claim(out_root / tag):
+                r = run(rt, scenario, build, a.seconds, a.tick_hz, out_root / tag)
             print(summarize(r), flush=True)
             failed += not r["pass"]
     return 1 if failed else 0
