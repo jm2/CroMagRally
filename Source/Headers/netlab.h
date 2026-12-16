@@ -28,7 +28,7 @@ bool	NetLab_SkipRaceDraw(void);
 void	NetLab_AfterSwap(void);
 int		NetLab_DisplayHz(void);						// CMR_NETLAB_HZ, or 0 when not emulating a display
 
-void	NetLab_HostClientDepth(int player, int depth);
+void	NetLab_HostClientQueue(int player, int targetDepth, int queued);
 void	NetLab_HostSubstituted(int player);
 void	NetLab_HostCoalesced(int player, int framesSkipped);
 
@@ -43,7 +43,7 @@ static inline bool	NetLab_SkipRaceDraw(void) { return false; }
 static inline void	NetLab_AfterSwap(void) {}
 static inline int	NetLab_DisplayHz(void) { return 0; }
 
-static inline void	NetLab_HostClientDepth(int player, int depth) { (void) player; (void) depth; }
+static inline void	NetLab_HostClientQueue(int player, int targetDepth, int queued) { (void) player; (void) targetDepth; (void) queued; }
 static inline void	NetLab_HostSubstituted(int player) { (void) player; }
 static inline void	NetLab_HostCoalesced(int player, int framesSkipped) { (void) player; (void) framesSkipped; }
 

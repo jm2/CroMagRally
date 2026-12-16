@@ -2147,7 +2147,6 @@ void Host_ConsumeClientInputs(void)
 
 		HostClientInputState* S = &sLastApplied[i];
 		int D = sDepth[i].targetDepth;
-		NetLab_HostClientDepth(i, D);
 		if (D < 1) D = 1;
 
 				/* DISCARD STALE PACKETS (dups / already-consumed pre-roll) */
@@ -2157,6 +2156,7 @@ void Host_ConsumeClientInputs(void)
 			Queue_Pop(i);
 
 		int B = Queue_Count(i);
+		NetLab_HostClientQueue(i, sDepth[i].targetDepth, B);
 
 		if (B == 0)
 		{

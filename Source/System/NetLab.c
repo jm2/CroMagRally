@@ -13,8 +13,12 @@
 //		a race frame was rendered: the sim frame it shows, how many it stepped this render
 //		frame, the interpolation alpha (1.0 without interpolation); on a client, the host
 //		frames buffered and whether it held (wanted a frame, had none), -1 elsewhere; on the
-//		host, input substitutions, coalesces and coalesced-away frames so far and the deepest
-//		client input queue now, then for each other player "subs:coalesces:skipped:depth"
+//		host, input substitutions, coalesces and coalesced-away frames so far and the highest
+//		target depth of a client still racing, then for each other player
+//		"subs:coalesces:skipped:depth:queued". depth is the client's adaptive target input
+//		depth (the host coalesces its queue down to it); queued is how many of its inputs
+//		were waiting when the host last took one, after discarding stale duplicates, so the
+//		one it took had waited about queued - 1 frames. Both are 0 once the player has left.
 //   E <t>
 //		the race ended
 //
@@ -40,7 +44,7 @@ extern SDL_Window *gSDLWindow;
 
 typedef struct
 {
-	unsigned	subs, coalesces, skipped, depth;
+	unsigned	subs, coalesces, skipped, depth, queued;
 } NetLabClientInput;
 
 static NetLabClientInput	sHostInput[MAX_PLAYERS];
@@ -145,6 +149,8 @@ void NetLab_RaceFrame(uint32_t simFrameBefore, float alpha, int holding)
 	NetLabClientInput all = {0};
 	for (int i = 0; i < MAX_PLAYERS; i++)
 	{
+		if (gPlayerInfo[i].isComputer)			// left (or a bot): the host no longer takes its input
+			sHostInput[i].depth = sHostInput[i].queued = 0;
 		all.subs += sHostInput[i].subs;
 		all.coalesces += sHostInput[i].coalesces;
 		all.skipped += sHostInput[i].skipped;
@@ -159,8 +165,8 @@ void NetLab_RaceFrame(uint32_t simFrameBefore, float alpha, int holding)
 	if (gIsNetworkHost)
 	{
 		for (int i = 1; i < gNumRealPlayers && i < MAX_PLAYERS; i++)
-			fprintf(sTrace, " %u:%u:%u:%u", sHostInput[i].subs, sHostInput[i].coalesces,
-					sHostInput[i].skipped, sHostInput[i].depth);
+			fprintf(sTrace, " %u:%u:%u:%u:%u", sHostInput[i].subs, sHostInput[i].coalesces,
+					sHostInput[i].skipped, sHostInput[i].depth, sHostInput[i].queued);
 	}
 	fputc('\n', sTrace);
 }
@@ -177,10 +183,13 @@ void NetLab_RaceEnd(void)
 
 /*************************** HOST INPUT QUEUES *******************************/
 
-void NetLab_HostClientDepth(int player, int depth)
+void NetLab_HostClientQueue(int player, int targetDepth, int queued)
 {
 	if (player >= 0 && player < MAX_PLAYERS)
-		sHostInput[player].depth = (unsigned) depth;
+	{
+		sHostInput[player].depth = (unsigned) targetDepth;
+		sHostInput[player].queued = (unsigned) queued;
+	}
 }
 
 void NetLab_HostSubstituted(int player)

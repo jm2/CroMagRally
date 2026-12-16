@@ -9,7 +9,8 @@ CONFIG is a list of links: {"listen": port, "bind": address, "target": [host, po
   base_ms     one-way delay added to every chunk
   jitter_ms   sigma of a half-normal extra delay, redrawn every 4 ms of wall time
   spike_hz    rate of WiFi-style stalls (a Poisson process in time): the link delivers
-              nothing for spike_ms [lo, hi], then everything queued at once
+              nothing for spike_ms [lo, hi], not even what was already in flight, then
+              everything queued at once
   loss_p      chance per chunk (each read the proxy makes, about one game message) of a lost
               segment: delivery waits for the retransmit, fast retransmit (rtt_ms + 20..40 ms)
               or, 1 time in 10, an RTO (200..260 ms)
@@ -51,14 +52,19 @@ class Direction:
         self.spikes = 0
         self.losses = 0
 
-    def release_time(self, now):
-        """When a chunk read at now may be delivered."""
-        p, r = self.p, self.rng
-        while now >= self.next_spike:                      # stalls that began by now
+    def advance_stalls(self, now):
+        """Schedule the stalls that began by now: block_until is when the latest one ends."""
+        p = self.p
+        while now >= self.next_spike:
             lo, hi = p.get("spike_ms", [80, 200])
             self.block_until = max(self.block_until, self.next_spike + self.spike_rng.uniform(lo, hi) / 1000.0)
             self.next_spike += self.spike_rng.expovariate(p["spike_hz"])
             self.spikes += 1
+
+    def release_time(self, now):
+        """When a chunk read at now may be delivered, unless a later stall holds it."""
+        p, r = self.p, self.rng
+        self.advance_stalls(now)
         slot = int((now - self.start) / 0.004)
         # A str seed goes through SHA-512: the same draws on any Python, whatever PYTHONHASHSEED.
         jitter = abs(random.Random(f"{self.seed!r}:{slot}").gauss(0.0, p.get("jitter_ms", 0.0)))
@@ -103,9 +109,15 @@ async def pump(reader, writer, direction, source):
                 if item is None:
                     break
                 release, sent, data = item
-                wait = release - loop.time()
-                if wait > 0:
-                    await asyncio.sleep(wait)
+                while True:                                # a stall that began since the read holds it too
+                    wait = release - loop.time()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    now = loop.time()
+                    direction.advance_stalls(now)
+                    if now >= direction.block_until:
+                        break
+                    release = direction.block_until
                 writer.write(data)
                 await writer.drain()
                 direction.delays.append(loop.time() - sent)

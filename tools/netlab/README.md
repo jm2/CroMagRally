@@ -36,6 +36,8 @@ Each run writes these files to `netlab-out/<scenario>-<build>[-<repeat>]/`:
 - every peer's log and frame trace;
 - the proxy's configuration.
 
+`<build>` is the build directory's path in the tree, with `/` as `_`. A build directory outside the tree also gets a hash of its path, so two builds never share a directory.
+
 To set two builds side by side:
 
 ```sh
@@ -69,7 +71,8 @@ For a client:
 For the host, about each client:
 - how long it had to **substitute** that client's input (the queue ran dry);
 - how much input it coalesced away;
-- the client's **input queue depth**, which is the input lag the host adds for that client.
+- the client's **target input depth**: the queue length the host coalesces that client's inputs down to;
+- how many of its inputs were actually **queued** when the host took one. The input it took had waited about one frame less than that: the input lag the host added for that client.
 
 ## How it works
 
@@ -87,7 +90,7 @@ In any other build, the hooks are empty inline functions. The option is Linux-on
 
 It terminates TCP, so a lost segment shows up as the retransmit's delay. That is what the game sees over TCP.
 
-**Container runtimes (`podman`, `docker`).** Each peer runs in its own container on a bridge network (`cmrlab`), so each has its own network stack. The containers get:
+**Container runtimes (`podman`, `docker`).** Each peer runs in its own container on a bridge network (`cmrlab`), so each has its own network stack. Container names carry a hash of the run's output directory, so runs into different directories can overlap. The containers get:
 - the source tree, mounted read-only at its own path (and the build directory, if it is outside the tree);
 - the run's output directory, mounted at its own path;
 - `--cpuset-cpus`, and `--cpus` for the scenarios that model a slow CPU.

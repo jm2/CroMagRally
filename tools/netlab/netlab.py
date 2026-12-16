@@ -18,6 +18,7 @@ too machine-dependent to gate on.
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -119,6 +120,18 @@ def sh(*args, check=True):
     return (r.stdout or "").strip()
 
 
+def short_hash(path):
+    return hashlib.sha1(str(path).encode()).hexdigest()[:8]
+
+
+def build_tag(build):
+    """A build's name in output directories: its path in the source tree (build-netlab, or
+    a_b for a/b), else its directory name and a hash of its path. Two builds never share one."""
+    if build.is_relative_to(TREE) and build != TREE:
+        return str(build.relative_to(TREE)).replace(os.sep, "_")
+    return f"{build.name}-{short_hash(build)}"
+
+
 def free_ports(n):
     """n distinct free loopback ports: each socket stays bound until all are picked, so the
     system cannot hand the same port out twice."""
@@ -196,7 +209,10 @@ class Peer:
     def __init__(self, rt, label, argv, out, cpu=None, cpus=None, env=None):
         self.rt = rt
         self.label = label                                    # host, client1, wan: in results and file names
-        self.name = f"netlab-{label}" if rt.container else label   # the container's name
+        # Containers are named after the run's output directory too, so runs into different
+        # directories never remove each other's peers, while a rerun into the same one still
+        # clears anything a killed run left behind.
+        self.name = f"netlab-{short_hash(out)}-{label}" if rt.container else label
         self.lines, self.stamped = [], []
         self.epoch = time.monotonic()
         self.events = {}
@@ -301,7 +317,8 @@ def pct(values, f):
 
 def load_trace(path):
     """The last race in a trace: its R fields, and its F lines as tuples
-    (t, sim, stepped, alpha, buffered, holding, subs, coalesces, skipped, depth, per-client)."""
+    (t, sim, stepped, alpha, buffered, holding, subs, coalesces, skipped, depth, per-client), each
+    per-client entry (subs, coalesces, skipped, target depth, queued), as NetLab.c describes."""
     if not path.exists():
         return None
     info, frames = {}, []
@@ -395,13 +412,17 @@ def analyze(name, trace, tick_hz, race_frames, host_ticks=None):
         per = {}
         for i in range(min(len(body[0][10]), len(body[-1][10]))):
             first, last = body[0][10][i], body[-1][10][i]
-            depths = [f[10][i][3] for f in body]
+            depths = [f[10][i][3] for f in body]               # the target depth
             v = per[f"p{i + 2}"] = {
                 "substituted_ms": round((last[0] - first[0]) * frame_ms),
                 "coalesced_away_ms": round((last[2] - first[2]) * frame_ms),
                 "depth_ms_p50": round(pct(depths, 0.5) * frame_ms, 1),
                 "depth_ms_max": round(max(depths) * frame_ms, 1),
             }
+            if len(first) > 4:                                 # inputs actually queued (newer traces)
+                queued = [f[10][i][4] for f in body]
+                v["queued_ms_p50"] = round(pct(queued, 0.5) * frame_ms, 1)
+                v["queued_ms_p95"] = round(pct(queued, 0.95) * frame_ms, 1)
             if half:
                 h0, h1 = half[0][10][i], half[-1][10][i]
                 v["second_half_substituted_ms"] = round((h1[0] - h0[0]) * frame_ms)
@@ -496,12 +517,15 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
             (out / f"{p.label}.log").write_text("".join(p.stamped))
         result["wall_s"] = round(time.monotonic() - started, 1)
 
-    # Measurements: a trace that cannot be analyzed is recorded as such, never lost with the run.
+    # Measurements: a trace that is missing or cannot be analyzed is recorded as such, never
+    # lost with the run; without the host's, clients are measured without their lag behind it.
     host_trace = load_trace(out / "host.trace")
-    if host_trace and peers:
+    host_ticks = None
+    if host_trace:
         tick_hz = int(host_trace["info"].get("tick_hz", tick_hz))
         host_ticks = tick_times(host_trace["frames"])
         result["tick_hz"] = tick_hz
+    if peers:
         result["peers"] = []
         for p, spec in zip(peers, [sc["host"], *sc["clients"]]):
             trace = host_trace if p is peers[0] else load_trace(out / f"{p.label}.trace")
@@ -538,8 +562,9 @@ def summarize(r):
                 line += f" behind host p50/p95/max {p['lag_ms_p50']}/{p['lag_ms_p95']}/{p['lag_ms_max']} ms"
         out.append(line)
         for c, v in p.get("client_inputs", {}).items():
+            queued = f", queued p50/p95 {v['queued_ms_p50']}/{v['queued_ms_p95']} ms" if "queued_ms_p50" in v else ""
             out.append(f"      {c} ({names.get(c, '?')}) input: substituted {v['substituted_ms']} ms, coalesced away "
-                       f"{v['coalesced_away_ms']} ms, queue depth p50/max {v['depth_ms_p50']}/{v['depth_ms_max']} ms")
+                       f"{v['coalesced_away_ms']} ms, target depth p50/max {v['depth_ms_p50']}/{v['depth_ms_max']} ms{queued}")
     out += [f"  proxy {l}" for l in r.get("proxy", [])]
     return "\n".join(out)
 
@@ -578,9 +603,9 @@ def compare(paths):
                          f"p95 {m([p.get('lag_ms_p95', float('nan')) for p in ps])} ms, judder rms "
                          f"{m([p['judder_rms_ms'] for p in ps])} ms, fps {m([p['fps'] for p in ps])}")
         for name, vs in sorted(e["inputs"].items()):
-            lines.append(f"  host <- {name:<10}: substituted {m([v['substituted_ms'] for v in vs])} ms, queue depth p50 "
+            lines.append(f"  host <- {name:<10}: substituted {m([v['substituted_ms'] for v in vs])} ms, target depth p50 "
                          f"{m([v['depth_ms_p50'] for v in vs])} ms (second half {m([v.get('second_half_depth_ms_p50', float('nan')) for v in vs])}), "
-                         f"max {m([v['depth_ms_max'] for v in vs])} ms")
+                         f"max {m([v['depth_ms_max'] for v in vs])} ms, queued p50 {m([v.get('queued_ms_p50', float('nan')) for v in vs])} ms")
     return "\n".join(lines)
 
 
@@ -668,7 +693,7 @@ def main():
     failed = 0
     for rep in range(1, a.repeat + 1):
         for scenario in a.args:
-            tag = f"{scenario}-{build.name}" + (f"-{rep}" if a.repeat > 1 else "")
+            tag = f"{scenario}-{build_tag(build)}" + (f"-{rep}" if a.repeat > 1 else "")
             r = run(rt, scenario, build, a.seconds, a.tick_hz, out_root / tag)
             print(summarize(r), flush=True)
             failed += not r["pass"]
