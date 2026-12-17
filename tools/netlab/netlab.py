@@ -202,9 +202,18 @@ class Runtime:
         return str(self.cpu_list[index % len(self.cpu_list)])
 
     def ensure_network(self):
-        if subprocess.run([self.name, "network", "inspect", NETWORK], stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode != 0:
+        """Create the shared network if it is missing. Two runs starting together can both find
+        it missing: the second create then fails, which is fine once the network exists."""
+        def exists():
+            return subprocess.run([self.name, "network", "inspect", NETWORK], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode == 0
+        if exists():
+            return
+        try:
             sh(self.name, "network", "create", NETWORK)
+        except RuntimeError:
+            if not exists():
+                raise
 
     def remove(self, name):
         if self.container:

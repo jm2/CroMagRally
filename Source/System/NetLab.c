@@ -17,8 +17,9 @@
 //		target depth of a client still racing, then for each other player
 //		"subs:coalesces:skipped:depth:queued". depth is the client's adaptive target input
 //		depth (the host coalesces its queue down to it); queued is how many of its inputs
-//		were waiting when the host last took one, after discarding stale duplicates, so the
-//		one it took had waited about queued - 1 frames. Both are 0 once the player has left.
+//		were waiting when the host last took one, after discarding stale duplicates. Without
+//		coalescing (queued at most depth + 1) the one it took had waited about queued - 1
+//		frames; when it coalesced, about depth frames. Both are 0 once the player has left.
 //   E <t>
 //		the race ended
 //

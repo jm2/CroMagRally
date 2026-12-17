@@ -72,7 +72,7 @@ For the host, about each client:
 - how long it had to **substitute** that client's input (the queue ran dry);
 - how much input it coalesced away;
 - the client's **target input depth**: the queue length the host coalesces that client's inputs down to;
-- how many of its inputs were actually **queued** when the host took one. The input it took had waited about one frame less than that: the input lag the host added for that client.
+- how many of its inputs were actually **queued** when the host took one. The input it took had waited about one frame less than that, or about the target depth when the host coalesced (more than one input above the target depth queued): the input lag the host added for that client.
 
 ## How it works
 
