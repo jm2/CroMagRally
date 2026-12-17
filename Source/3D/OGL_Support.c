@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "netlab.h"
 #include "ogl_renderer_math.h"
 #include "pillarbox.h"
 #include "stb_image.h"
@@ -735,6 +736,10 @@ void OGL_Boot(void) {
 //
 
 int OGL_GetMonitorRefreshRate(void) {
+  int labHz = NetLab_DisplayHz(); // tools/netlab's emulated display, if any
+  if (labHz > 0)
+    return labHz;
+
 #if defined(CMR_IOS_ANGLE)
   return OGL_Context_ANGLE_GetRefreshRate();
 #else
@@ -1400,6 +1405,7 @@ void OGL_DrawScene(void (*drawRoutine)(void)) {
 #else
   SDL_GL_SwapWindow(gSDLWindow); // end render loop
 #endif
+  NetLab_AfterSwap();
 }
 
 /********************** OGL: GET CURRENT VIEWPORT ********************/

@@ -1,0 +1,215 @@
+//
+// NetLab.c
+//
+// Network test bed hooks (see netlab.h and tools/netlab/README.md). Built only with
+// -DCMR_NETLAB=ON.
+//
+// Trace format (CMR_NETLAB_TRACE), one line each, times in CLOCK_MONOTONIC ns (shared by
+// every process and container on one machine, so peers' traces line up):
+//
+//   R <t> role=host|client|local me=<player> tick_hz=<sim frames/s> display_hz=<CMR_NETLAB_HZ>
+//		a race starts
+//   F <t> <simFrame> <stepped> <alpha> <buffered> <holding> <subs> <coalesces> <skipped> <depth> [<per-client>...]
+//		a race frame was rendered: the sim frame it shows, how many it stepped this render
+//		frame, the interpolation alpha (1.0 without interpolation); on a client, the host
+//		frames buffered and whether it held (wanted a frame, had none), -1 elsewhere; on the
+//		host, input substitutions, coalesces and coalesced-away frames so far and the highest
+//		target depth of a client still racing, then for each other player
+//		"subs:coalesces:skipped:depth:queued". depth is the client's adaptive target input
+//		depth (the host coalesces its queue down to it); queued is how many of its inputs
+//		were waiting when the host last took one, after discarding stale duplicates. Without
+//		coalescing (queued at most depth + 1) the one it took had waited about queued - 1
+//		frames; when it coalesced, about depth frames. Both are 0 once the player has left.
+//   E <t>
+//		the race ended
+//
+
+#if CMR_NETLAB
+
+// Linux only (CMakeLists.txt): CLOCK_MONOTONIC, shared by every process on the machine, is what
+// lines the peers' traces up. clock_nanosleep is POSIX.1-2008, which the default gnu17 mode
+// declares; this keeps it declared under a strict -std=c17 too, hiding nothing else.
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
+
+#include "game.h"
+#include "netlab.h"
+#include <SDL3/SDL.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+extern SDL_Window *gSDLWindow;
+
+typedef struct
+{
+	unsigned	subs, coalesces, skipped, depth, queued;
+} NetLabClientInput;
+
+static NetLabClientInput	sHostInput[MAX_PLAYERS];
+static FILE					*sTrace;
+static bool					sInitialized;
+static bool					sNullRender;
+static uint64_t				sVblankNS, sVblankOriginNS;
+static double				sDisplayHz;
+
+static uint64_t NowNS(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
+}
+
+static void Init(void)
+{
+	if (sInitialized)
+		return;
+	sInitialized = true;
+
+	const char *path = getenv("CMR_NETLAB_TRACE");
+	if (path && *path)
+	{
+		sTrace = fopen(path, "w");
+		if (sTrace)
+			setvbuf(sTrace, NULL, _IOLBF, 0);		// whole lines on disk: a peer that crashes or is killed keeps its last frames
+		else
+			printf("NetLab: can't write the trace %s\n", path);
+	}
+
+	const char *hz = getenv("CMR_NETLAB_HZ");
+	sDisplayHz = hz ? atof(hz) : 0.0;
+	if (sDisplayHz > 0.0)
+	{
+		sVblankNS = (uint64_t) (1e9 / sDisplayHz + 0.5);
+		sVblankOriginNS = NowNS();
+	}
+
+	const char *norender = getenv("CMR_NETLAB_NORENDER");
+	sNullRender = norender && *norender && *norender != '0';
+}
+
+
+/*************************** EMULATED DISPLAY *******************************/
+
+int NetLab_DisplayHz(void)
+{
+	Init();
+	return sDisplayHz > 0.0 ? (int) (sDisplayHz + 0.5) : 0;
+}
+
+
+void NetLab_AfterSwap(void)
+{
+	Init();
+	if (!sVblankNS)
+		return;
+
+			// FIFO vsync: the swap returns at the next vblank; a frame that missed one waits for the next.
+
+	uint64_t now = NowNS();
+	uint64_t target = sVblankOriginNS + ((now - sVblankOriginNS) / sVblankNS + 1) * sVblankNS;
+	struct timespec ts = { (time_t) (target / 1000000000ull), (long) (target % 1000000000ull) };
+	while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR)
+		;
+}
+
+
+bool NetLab_SkipRaceDraw(void)
+{
+	Init();
+	if (!sNullRender)
+		return false;
+	ReleaseUnusedSuperTiles();		// the end of DrawTerrain, as OGL_DrawScene does for a backgrounded app: else the pool fills up
+	SDL_GL_SwapWindow(gSDLWindow);
+	NetLab_AfterSwap();
+	return true;
+}
+
+
+/*************************** RACE TRACE *******************************/
+
+void NetLab_RaceStart(void)
+{
+	Init();
+	SDL_memset(sHostInput, 0, sizeof(sHostInput));
+	if (!sTrace)
+		return;
+	fprintf(sTrace, "R %llu role=%s me=%d tick_hz=%d display_hz=%g\n", (unsigned long long) NowNS(),
+			gIsNetworkHost ? "host" : gIsNetworkClient ? "client" : "local", (int) gMyNetworkPlayerNum,
+			gTargetFPS > 0 ? gTargetFPS : 60, sDisplayHz);
+}
+
+
+void NetLab_RaceFrame(uint32_t simFrameBefore, float alpha, int holding)
+{
+	if (!sTrace)
+		return;
+
+	NetLabClientInput all = {0};
+	for (int i = 0; i < MAX_PLAYERS; i++)
+	{
+		if (gPlayerInfo[i].isComputer)			// left (or a bot): the host no longer takes its input
+			sHostInput[i].depth = sHostInput[i].queued = 0;
+		all.subs += sHostInput[i].subs;
+		all.coalesces += sHostInput[i].coalesces;
+		all.skipped += sHostInput[i].skipped;
+		if (sHostInput[i].depth > all.depth)
+			all.depth = sHostInput[i].depth;
+	}
+
+	fprintf(sTrace, "F %llu %u %u %.4f %d %d %u %u %u %u", (unsigned long long) NowNS(),
+			(unsigned) gSimulationFrame, (unsigned) (gSimulationFrame - simFrameBefore), alpha,
+			gIsNetworkClient ? NetLab_ClientBufferedHostFrames() : -1, gIsNetworkClient ? holding : -1,
+			all.subs, all.coalesces, all.skipped, all.depth);
+	if (gIsNetworkHost)
+	{
+		for (int i = 1; i < gNumRealPlayers && i < MAX_PLAYERS; i++)
+			fprintf(sTrace, " %u:%u:%u:%u:%u", sHostInput[i].subs, sHostInput[i].coalesces,
+					sHostInput[i].skipped, sHostInput[i].depth, sHostInput[i].queued);
+	}
+	fputc('\n', sTrace);
+}
+
+
+void NetLab_RaceEnd(void)
+{
+	if (!sTrace)
+		return;
+	fprintf(sTrace, "E %llu\n", (unsigned long long) NowNS());
+	fflush(sTrace);
+}
+
+
+/*************************** HOST INPUT QUEUES *******************************/
+
+void NetLab_HostClientQueue(int player, int targetDepth, int queued)
+{
+	if (player >= 0 && player < MAX_PLAYERS)
+	{
+		sHostInput[player].depth = (unsigned) targetDepth;
+		sHostInput[player].queued = (unsigned) queued;
+	}
+}
+
+void NetLab_HostSubstituted(int player)
+{
+	if (player >= 0 && player < MAX_PLAYERS)
+		sHostInput[player].subs++;
+}
+
+void NetLab_HostCoalesced(int player, int framesSkipped)
+{
+	if (player >= 0 && player < MAX_PLAYERS)
+	{
+		sHostInput[player].coalesces++;
+		sHostInput[player].skipped += (unsigned) framesSkipped;
+	}
+}
+
+#else
+
+typedef int NetLabNotBuilt;		// ISO C wants a declaration in every translation unit
+
+#endif
