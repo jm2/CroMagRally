@@ -535,25 +535,39 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
             (out / f"{p.label}.log").write_text("".join(p.stamped))
         result["wall_s"] = round(time.monotonic() - started, 1)
 
-    # Measurements: a trace that is missing or cannot be analyzed is recorded as such, never
-    # lost with the run; without the host's, clients are measured without their lag behind it.
-    host_trace = load_trace(out / "host.trace")
+    # Measurements: a trace that is missing, unreadable (a peer killed mid-line) or cannot be
+    # analyzed is recorded as such on its peer, never lost with the run; without the host's,
+    # clients are measured without their lag behind it.
+    def read(label):
+        try:
+            return load_trace(out / f"{label}.trace"), None
+        except Exception as e:
+            return None, f"unreadable trace: {type(e).__name__}: {e}"
+
+    host_trace, host_error = read("host")
     host_ticks = None
     if host_trace:
-        tick_hz = int(host_trace["info"].get("tick_hz", tick_hz))
-        host_ticks = tick_times(host_trace["frames"])
-        result["tick_hz"] = tick_hz
+        try:
+            hz = int(host_trace["info"].get("tick_hz", tick_hz))
+            host_ticks = tick_times(host_trace["frames"])
+            tick_hz = hz
+            result["tick_hz"] = tick_hz
+        except Exception as e:
+            host_trace, host_error = None, f"unreadable trace: {type(e).__name__}: {e}"
     if peers:
         result["peers"] = []
         for p, spec in zip(peers, [sc["host"], *sc["clients"]]):
-            trace = host_trace if p is peers[0] else load_trace(out / f"{p.label}.trace")
+            trace, error = (host_trace, host_error) if p is peers[0] else read(p.label)
+            player = 0
             try:
-                a = analyze(p.label, trace, tick_hz, frames, None if p is peers[0] else host_ticks) if trace \
-                    else {"name": p.label, "error": "no trace (is the build -DCMR_NETLAB=ON?)"}
+                if trace:
+                    player = int(trace["info"].get("me", -1)) + 1
+                    a = analyze(p.label, trace, tick_hz, frames, None if p is peers[0] else host_ticks)
+                else:
+                    a = {"name": p.label, "error": error or "no trace (is the build -DCMR_NETLAB=ON?)"}
             except Exception as e:
                 a = {"name": p.label, "error": f"analysis failed: {type(e).__name__}: {e}"}
-            a.update(player=int(trace["info"].get("me", -1)) + 1 if trace else 0,
-                     display_hz=spec.get("hz", 0), cpus=spec.get("cpus", 1),
+            a.update(player=player, display_hz=spec.get("hz", 0), cpus=spec.get("cpus", 1),
                      link=spec.get("link", "-"), norender=bool(spec.get("norender")))
             result["peers"].append(a)
     (out / "result.json").write_text(json.dumps(result, indent=1))
