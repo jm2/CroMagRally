@@ -28,6 +28,7 @@ HostConsumeResult Client_ConsumeHostPacketFromRing(void)
 	paused = pause[packet++];
 	return kHostConsume_Applied;
 }
+int Client_GetBufferedHostFrames(void) { return available - packet; }
 void KeepTerrainAliveForRender(void) { retained++; }
 
 void ApplyPendingFrameEvents(void) { events++; if (leaveEvent) gGameOver = true; }
@@ -56,6 +57,7 @@ static void Reset(void)
 	retained = packet = available = consumed = 0;
 	gIsNetworkClient = gNetGameInProgress = true;
 	gClientCatchUpMax = 3;
+	ResetClientPlayoutReserve(60);
 }
 
 static int RunSchedule(const int* renders, int numRenders, Boolean inMenu)
