@@ -54,7 +54,7 @@ SEND PATH: SendOnSocket (NetLow.c:1679-1750) becomes SendOrEnqueue — one non-b
 
 HOST FRAME (replaces blocking HostReceive at Main.c:1122-1125 / NetHigh.c:1179-1262): (1) Net_Pump: flush send rings; drain ALL readable messages — client inputs into the KEPT per-client queues (sHostInputQueues/Queue_Push/Peek/Pop, NetHigh.c:1096-1133, enlarged to 128 slots ≈2s), everything else (PlayerLeft, pause, etc.) to the dispatcher. (2) Host_ConsumeClientInputs, per client i with backlog B_i vs adaptive target D_i: B_i==0 → optional GRACE re-poll (tunable 0..1 frame, default two pump retries with SDL_Delay(1) ≈ 2-4ms — recovers kernel-buffered near-misses, imperceptible) then SUBSTITUTE: hold last-applied controlBits/analogSteering, controlBitsNew=0, pauseState HELD (a radio blip can never spuriously unpause), decay throttle/steer to neutral after 30 consecutive substituted frames; do NOT advance gClientSendCounter[i]; set inputFlags bit0. B_i>D_i+1 → COALESCE: pop down to D_i; iterate popped packets in seq order computing per-step edges bitsNew_k=(bits_k ^ bits_{k−1}) & bits_k and OR them into the applied frame's controlBitsNew; apply newest packet's bits/analog/pauseState; advance counter to newest+1; set bit1. Else → apply exactly one real packet, derive edges vs lastApplied, advance counter. Stale rule becomes seq ≤ lastAppliedSeq → discard (preserves NetHigh.c:1189-1193 semantics under the new bookkeeping). (3) HostSend_ControlInfoToClients (NetHigh.c:794-844 extended). (4) Simulate. (5) Render. (6) Existing gTargetFPS spin-cap kept (Main.c:1096-1111). RecoverFromFuture (NetHigh.c:1146-1164) DELETED.
 
-CLIENT FRAME (replaces blocking ClientReceive at Main.c:1040 / NetHigh.c:923-974): (1) Net_Pump: drain host packets into a 32-slot ring (~530ms), flush sends. (2) For k=0..K_max−1 (K_max=3): if ring nonempty → consume via Client_InGame_HandleHostControlInfoMessage KEPT VERBATIM (dup-drop, fatal seed check 876-880, dt adoption 870-871, input copy 882-887, 0.2 rubber-band 889-907) → StepGameSimulation(dt from that packet) — bounded catch-up, bit-identical trajectory since each backlogged packet replays its own dt; if empty at k=0 → HOLD-LAST-FRAME (v1): render previous frame again, show subtle net-icon after 250ms (Stage 6 upgrades this to transform-rebuilt visual extrapolation, cap 100ms). (3) WALL-CLOCK INPUT SAMPLER (G1, decoupled from packet consumption): while (now ≥ nextSampleTime && burst<3): ReadKeyboard+GetLocalKeyState (Main.c:1077-1083 machinery), build packet seq=gClientSendCounter[me]++, enqueue; nextSampleTime += 1/gTargetFPS; resync nextSampleTime after >250ms gaps (app suspend). Sender runs during downlink stalls, catch-up, and the pause menu — uplink never goes silent, so a downlink spike is invisible to other players, and TX cadence doubles as the radio keepalive. Crystal drift between client and host clocks (~50ppm) is absorbed by the depth controller. Clients pace on packet availability + vsync; host keeps the spin-cap.
+CLIENT FRAME (replaces blocking ClientReceive at Main.c:1040 / NetHigh.c:923-974): (1) Net_Pump: drain host packets into a 32-slot ring (~530ms), flush sends. (2) For k=0..K_max−1 (K_max=3): if ring nonempty → consume via Client_InGame_HandleHostControlInfoMessage KEPT VERBATIM (dup-drop, fatal seed check 876-880, dt adoption 870-871, input copy 882-887, 0.2 rubber-band 889-907) → StepGameSimulation(dt from that packet) — bounded catch-up, bit-identical trajectory since each backlogged packet replays its own dt. PLAYOUT RESERVE (as built, Source/Network/ClientReserve.c): the client consumes at most buffered − R of the host frames in its ring, but never fewer than one when any is there; R starts at 0, rises by 1 (to at most 2) each time a hold begins after the race's first applied frame, and falls by 1 after 5 s in which a frame in hand was never needed. Without it a client whose look lands just before host frames arrive holds, then double-steps, every few frames all race; with the same arrivals its ring never runs below the consume-everything rule's, so it can hold only where that rule holds, at the cost of at most R frames of extra lag. If empty at k=0 → HOLD-LAST-FRAME (v1): render previous frame again, show subtle net-icon after 250ms (Stage 6 upgrades this to transform-rebuilt visual extrapolation, cap 100ms). (3) WALL-CLOCK INPUT SAMPLER (G1, decoupled from packet consumption): while (now ≥ nextSampleTime && burst<3): ReadKeyboard+GetLocalKeyState (Main.c:1077-1083 machinery), build packet seq=gClientSendCounter[me]++, enqueue; nextSampleTime += 1/gTargetFPS; resync nextSampleTime after >250ms gaps (app suspend). Sender runs during downlink stalls, catch-up, and the pause menu — uplink never goes silent, so a downlink spike is invisible to other players, and TX cadence doubles as the radio keepalive. Crystal drift between client and host clocks (~50ppm) is absorbed by the depth controller. Clients pace on packet availability + vsync; host keeps the spin-cap.
 
 ADAPTIVE DEPTH (per client, host-side): ring of last 128 packet inter-arrival deltas; J_i = P95 deviation from F=1/gTargetFPS; D_i = clamp(ceil(J_i/F)+1, 1, 8). On underrun: D_i = min(8, D_i + framesSubstituted) immediately; decay 1 frame per 2s while P99 margin ≥ 1 frame. Seeding: D_init = 2 if Net_GetConnectionHint()==0 else 6 (hint KEPT, NetHigh.c:1277-1357, demoted from global mode switch to per-client seed); client pre-sends D_init duplicate input packets, REPLACING the 30-frame ~500ms pre-roll burst (Main.c:1004-1018, deleted). gUseRedundancy wire flag retired (NetConfigMessage field becomes reserved).
 
@@ -837,7 +837,10 @@ PLAYAREA INNER LOOP — CLIENT BRANCH (replaces Main.c Step-1 client + standalon
   Net_Pump()                                 // flush send rings (Stage1) + Client_PumpHostPackets()
   stepped = 0
   guard = 0
-  for (k = 0; k < gClientCatchUpMax; ):      // bounded catch-up (K_max=3)
+  buffered = Client_GetBufferedHostFrames()  // host control packets in the ring
+  budget = ClientReserve_Plan(&reserve, buffered, gClientCatchUpMax)
+                                             // as built: keep R (0-2) in hand, never the only one
+  for (k = 0; k < budget; ):                 // bounded catch-up (K_max=3)
       r = Client_ConsumeHostPacketFromRing()
       if (r == kHostConsume_Applied): StepGameSimulation(); stepped++; k++
       elif (r == kHostConsume_Dup):
@@ -848,6 +851,11 @@ PLAYAREA INNER LOOP — CLIENT BRANCH (replaces Main.c Step-1 client + standalon
       sClientHoldFrames++                     // HOLD-LAST: render unchanged scene at Step 4
   else:
       sClientHoldFrames = 0
+  ClientReserve_Played(&reserve, buffered, stepped)
+                                             // a hold that starts on an empty ring raises R by 1
+                                             // (max 2); 5 s with a frame always to spare lowers it
+                                             // by 1. ResetClientPlayoutReserve(gTargetFPS) at the
+                                             // client's race pre-roll.
   // schedulePause + uplink come from Stage-2 SampleAndSendLocalInput() at Step 3 (unchanged here).
   // Step 4 OGL_DrawScene runs UNCONDITIONALLY; on a hold frame it re-presents the prior image.
 
@@ -1052,7 +1060,7 @@ UpdatePausedMenuCallback():
     if host: Net_Pump(); NetCheck_ConnectionTimeouts(); Host_ConsumeClientInputs();
              ApplyPendingFrameEvents(curFrame); HostSend_ControlInfoToClients();
     else:    Net_Pump(); NetCheck_ConnectionTimeouts();
-             for k in 0..K_max-1 while ring nonempty: consume 1 host pkt; ApplyPendingFrameEvents(pkt.frameCounter);
+             for k in 0..budget-1 while ring nonempty (K_max less the Stage 3 playout reserve): consume 1 host pkt; ApplyPendingFrameEvents(pkt.frameCounter);
              SampleAndSendLocalInput();
     if gNetSequenceState >= kNetSequence_Error or gGameOver: CancelMenu('bail')
 
