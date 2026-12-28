@@ -23,6 +23,22 @@
 //   E <t>
 //		the race ended
 //
+// Input lines, for replaying the host's input handling offline (tools/netlab/hostreplay.py):
+//
+//   S <t> <seq>
+//		a client sent its input with that sequence number
+//   A <t> <player> <seq>
+//		the host queued that input from that player
+//   D <t> <player> <queued> <depth> <action> <seq> <popped> <baseline>
+//		the host's input decision for that player this frame: A applied one input, C coalesced
+//		(popped that many, applied the last), S substituted (held the last input, seq). queued
+//		and depth are the queue length after stale duplicates go and the target depth it used;
+//		baseline is the depth the client's measured jitter calls for
+//   B <t> <player> <baseline>
+//		the host recomputed that player's jitter baseline
+//   G <t> <sleeps>
+//		the host's grace re-poll slept that many times this frame, waiting for a late input
+//
 
 #if CMR_NETLAB
 
@@ -54,6 +70,8 @@ static bool					sInitialized;
 static bool					sNullRender;
 static uint64_t				sVblankNS, sVblankOriginNS;
 static double				sDisplayHz;
+static uint64_t				sEpochNS;
+static bool					sHaveEpoch;
 
 static uint64_t NowNS(void)
 {
@@ -78,12 +96,20 @@ static void Init(void)
 			printf("NetLab: can't write the trace %s\n", path);
 	}
 
+	const char *epoch = getenv("CMR_NETLAB_EPOCH_NS");
+	if (epoch && *epoch)
+	{
+		sEpochNS = strtoull(epoch, NULL, 10);
+		sHaveEpoch = true;
+	}
+
 	const char *hz = getenv("CMR_NETLAB_HZ");
 	sDisplayHz = hz ? atof(hz) : 0.0;
 	if (sDisplayHz > 0.0)
 	{
 		sVblankNS = (uint64_t) (1e9 / sDisplayHz + 0.5);
-		sVblankOriginNS = NowNS();
+		const char *vo = getenv("CMR_NETLAB_VBLANK_OFFSET_MS");
+		sVblankOriginNS = (sHaveEpoch && vo && *vo) ? sEpochNS + (uint64_t) (atof(vo) * 1e6) : NowNS();
 	}
 
 	const char *norender = getenv("CMR_NETLAB_NORENDER");
@@ -133,6 +159,16 @@ bool NetLab_SkipRaceDraw(void)
 void NetLab_RaceStart(void)
 {
 	Init();
+	const char *so = getenv("CMR_NETLAB_START_OFFSET_MS");
+	if (sHaveEpoch && so && *so)
+	{
+		const uint64_t period = 16666667ull, offset = (uint64_t) (atof(so) * 1e6);
+		uint64_t now = NowNS(), base = sEpochNS + offset;
+		uint64_t target = (now <= base) ? base : base + ((now - base) / period + 1) * period;
+		struct timespec ts = { (time_t) (target / 1000000000ull), (long) (target % 1000000000ull) };
+		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR)
+			;
+	}
 	SDL_memset(sHostInput, 0, sizeof(sHostInput));
 	if (!sTrace)
 		return;
@@ -206,6 +242,57 @@ void NetLab_HostCoalesced(int player, int framesSkipped)
 		sHostInput[player].coalesces++;
 		sHostInput[player].skipped += (unsigned) framesSkipped;
 	}
+}
+
+
+/*************************** INPUT REPLAY TRACE *******************************/
+
+void NetLab_ClientSent(uint32_t seq)
+{
+	Init();
+	if (sTrace)
+		fprintf(sTrace, "S %llu %u\n", (unsigned long long) NowNS(), (unsigned) seq);
+}
+
+void NetLab_HostArrival(int player, uint32_t seq)
+{
+	Init();
+	if (sTrace)
+		fprintf(sTrace, "A %llu %d %u\n", (unsigned long long) NowNS(), player, (unsigned) seq);
+}
+
+void NetLab_HostDecision(int player, int queued, int depth, char action, uint32_t seq, int popped, int baseline)
+{
+	Init();
+	if (sTrace)
+		fprintf(sTrace, "D %llu %d %d %d %c %u %d %d\n", (unsigned long long) NowNS(), player, queued, depth,
+				action, (unsigned) seq, popped, baseline);
+}
+
+int NetLab_GraceRetries(int retries)
+{
+	const char *g = getenv("CMR_NETLAB_GRACE");
+	return (g && *g) ? atoi(g) : retries;
+}
+
+void NetLab_HostGrace(int sleeps)
+{
+	Init();
+	if (sTrace)
+		fprintf(sTrace, "G %llu %d\n", (unsigned long long) NowNS(), sleeps);
+}
+
+int NetLab_ConnectionHint(void)
+{
+	const char *hint = getenv("CMR_NETLAB_WIFI");
+	return (hint && *hint) ? (atoi(hint) ? 1 : 0) : -1;
+}
+
+void NetLab_HostBaseline(int player, int baseline)
+{
+	Init();
+	if (sTrace)
+		fprintf(sTrace, "B %llu %d %d\n", (unsigned long long) NowNS(), player, baseline);
 }
 
 #else

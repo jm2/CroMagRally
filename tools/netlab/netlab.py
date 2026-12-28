@@ -100,6 +100,12 @@ SCENARIOS = {
         clients=[dict(hz=60, cpu=1, link="lan", **N),
                  dict(hz=60, cpu=2, link="wifi", **N),
                  dict(hz=60, cpu=3, link="lan", **N)]),
+    "uniform-60-wired": dict(
+        doc="uniform-60, the WiFi client reporting a wired connection",
+        host=dict(hz=60, cpu=0, **N),
+        clients=[dict(hz=60, cpu=1, link="lan", **N),
+                 dict(hz=60, cpu=2, link="wifi", hint=0, **N),
+                 dict(hz=60, cpu=3, link="lan", **N)]),
     "links-60": dict(
         doc="60 Hz displays, one client on each kind of link",
         host=dict(hz=60, cpu=0, **N),
@@ -322,7 +328,7 @@ class Peer:
         return "".join(self.lines)
 
 
-def game_peer(rt, label, binary, spec, args, out):
+def game_peer(rt, label, binary, spec, args, out, timing=None, grace=None):
     home = out / f"home-{label}"
     home.mkdir(exist_ok=True)
     env = dict(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", LIBGL_ALWAYS_SOFTWARE="1",
@@ -330,6 +336,15 @@ def game_peer(rt, label, binary, spec, args, out):
                CMR_NETLAB_TRACE=str(out / f"{label}.trace"), CMR_NETLAB_HZ=str(spec.get("hz", 0)))
     if spec.get("norender"):
         env["CMR_NETLAB_NORENDER"] = "1"
+    if timing and label in timing:
+        env["CMR_NETLAB_EPOCH_NS"] = str(timing["epoch_ns"])
+        env["CMR_NETLAB_VBLANK_OFFSET_MS"] = str(timing[label].get("vblank", 0))
+        env["CMR_NETLAB_START_OFFSET_MS"] = str(timing[label].get("start", 0))
+    # The lab's links are all wired as far as the OS knows; report the link the scenario models,
+    # so a WiFi client seeds the host's input depth as a real one would.
+    env["CMR_NETLAB_WIFI"] = str(spec.get("hint", 1 if spec.get("link") in ("wifi", "badwifi") else 0))
+    if grace is not None:
+        env["CMR_NETLAB_GRACE"] = str(grace)
     return Peer(rt, label, [str(binary), *args], out, spec["cpu"], spec.get("cpus"), env)
 
 
@@ -483,7 +498,7 @@ def check(peers, host):
     return problems
 
 
-def run(rt, scenario_name, build, seconds, tick_hz, out):
+def run(rt, scenario_name, build, seconds, tick_hz, out, timing=None, grace=None):
     sc = SCENARIOS[scenario_name]
     binary = build / "CroMagRally"
     if not binary.exists():
@@ -497,6 +512,13 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
     peers, proxy = [], None
     result = {"scenario": scenario_name, "doc": sc["doc"], "build": str(build), "seconds": seconds,
               "runtime": rt.name, "notes": rt.notes, "pass": False, "problems": []}
+    if timing:
+        # Every peer's emulated vblanks and race start sit on one grid from this instant, at the
+        # offsets given, so two runs with the same timing differ only in their code.
+        timing = dict(timing, epoch_ns=time.monotonic_ns())
+        result["timing"] = {k: v for k, v in timing.items() if k != "epoch_ns"}
+    if grace is not None:
+        result["grace"] = grace
     try:
         # Containers each have their own address; plain processes share loopback.
         ports = ([GAME_PORT] + [PROXY_PORT + i for i in range(1, len(sc["clients"]) + 1)] if rt.container
@@ -505,7 +527,7 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
         host = game_peer(rt, "host", binary, sc["host"],
                          ["--host", "--track", "1", "--port", str(game_port), "--no-vsync",
                           "--smoke-test-frames", str(frames), "--smoke-net-players", str(1 + len(sc["clients"]))],
-                         out)
+                         out, timing, grace)
         peers.append(host)
         if not host.wait_for("SMOKE: host lobby open", 60):
             raise RuntimeError("the host's lobby never opened")
@@ -528,7 +550,7 @@ def run(rt, scenario_name, build, seconds, tick_hz, out):
         for i, c in enumerate(sc["clients"], 1):
             peers.append(game_peer(rt, f"client{i}", binary, c,
                                    ["--join-address", f"{wan_addr}:{links[i - 1]['listen']}", "--no-vsync",
-                                    "--smoke-test-frames", str(frames)], out))
+                                    "--smoke-test-frames", str(frames)], out, timing, grace))
         for p in peers:
             p.wait(max(1, deadline - time.monotonic()))
         time.sleep(0.5)
@@ -700,6 +722,9 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--out", default="netlab-out", help="results directory")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--timing", help="run: a JSON file of each peer's timing, {label: {\"vblank\": ms, "
+                                     "\"start\": ms}}, on a grid shared by the run's peers (see README)")
+    ap.add_argument("--grace", type=int, help="run: the host's grace re-poll count, for experiments")
     ap.add_argument("--base", help="the image's base (image): another Ubuntu 24.04 source, "
                                    "e.g. mirror.gcr.io/library/ubuntu:24.04")
     a = ap.parse_args()
@@ -731,12 +756,13 @@ def main():
     if rt.container:
         rt.ensure_network()
     out_root = Path(a.out).resolve()
+    timing = json.loads(Path(a.timing).read_text()) if a.timing else None
     failed = 0
     for rep in range(1, a.repeat + 1):
         for scenario in a.args:
             tag = f"{scenario}-{build_tag(build)}" + (f"-{rep}" if a.repeat > 1 else "")
             with claim(out_root / tag):
-                r = run(rt, scenario, build, a.seconds, a.tick_hz, out_root / tag)
+                r = run(rt, scenario, build, a.seconds, a.tick_hz, out_root / tag, timing, a.grace)
             print(summarize(r), flush=True)
             failed += not r["pass"]
     return 1 if failed else 0

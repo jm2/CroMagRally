@@ -46,6 +46,8 @@ python3 tools/netlab/netlab.py run links-60 --build build-after --repeat 3
 python3 tools/netlab/netlab.py compare 'netlab-out/links-60-*/result.json'
 ```
 
+That compares runs whose peers started at unrelated moments. Where each client's frames fall against the host's matters a lot for its freezes, so for a verdict on a change use [paired experiments](#paired-experiments) instead.
+
 ## What a run checks, and what it measures
 
 **Checks.** The exit code reflects these alone:
@@ -83,6 +85,9 @@ For the host, about each client:
 | `CMR_NETLAB_TRACE=path` | A line per rendered race frame. The format is at the top of `NetLab.c`. |
 | `CMR_NETLAB_HZ=rate` | After each buffer swap, wait for the next vblank boundary of a display at that rate, as FIFO vsync does. The game also reports that rate as its monitor's, so the lobby negotiates the race's frame rate from it. |
 | `CMR_NETLAB_NORENDER=1` | Race frames swap without drawing. Without a GPU, llvmpipe can't hold high refresh rates; this lets the display rate be exact. Leave it off a peer to model a weak GPU. |
+| `CMR_NETLAB_EPOCH_NS=t` with `CMR_NETLAB_VBLANK_OFFSET_MS=ms` and `CMR_NETLAB_START_OFFSET_MS=ms` | A `CLOCK_MONOTONIC` instant the run's peers share. The emulated display's vblanks fall `ms` after it, and each race loop waits for the next instant `ms` + k/60 s after it. `netlab.py run --timing` sets these, so a run can repeat the peers' relative timing exactly. |
+| `CMR_NETLAB_WIFI=0\|1` | What `Net_GetConnectionHint` reports. The lab's links all look wired to the OS, so `netlab.py` reports the link the scenario models: a WiFi or bad-WiFi client seeds the host's input depth as a real WiFi one would. A scenario's client can override it with `hint`. |
+| `CMR_NETLAB_GRACE=n` | The host's grace re-poll count, in place of `GRACE_RETRIES` (`netlab.py run --grace`). For experiments. |
 
 In any other build, the hooks are empty inline functions. The option is Linux-only (CMake stops with an error elsewhere): the traces line up by `CLOCK_MONOTONIC`, which every process on one Linux machine shares. The scripts need Python 3.9 or later.
 
@@ -102,6 +107,38 @@ It terminates TCP, so a lost segment shows up as the retransmit's delay. That is
 Everything else is the same. This is the mode for CI.
 
 **CPUs.** Scenarios name CPUs 0–3, as indexes into the CPUs the harness may use, wrapping. Four cores give each peer one to itself, sharing as the scenario says. On fewer cores the results still check correctness, but the timings mean less.
+
+## Paired experiments
+
+A client freezes when host frames land just after it looks for one. Where that falls is set by when each peer's display and race loop happened to start, and it barely moves during a race. So two runs of the same build can differ by seconds of freezing, and a comparison of unpaired runs mostly measures that lottery.
+
+`paired.py` takes it out. For each scenario and rep it draws each peer's vblank offset and race-start offset once, from a seeded RNG, and races every build ("arm") with those offsets, in shuffled order. A pair of races then differs only in its code, and the statistics resample pairs:
+
+```sh
+python3 tools/netlab/paired.py run out/series --reps 10 --seed 2027 \
+    --scenarios uniform-60,links-60,mixed-lan,vpn \
+    --arm before=/src/master/build-netlab --arm after=/src/branch/build-netlab
+python3 tools/netlab/paired.py stats out/series after/before    # freeze ratio, judder, lag: 95% CIs
+python3 tools/netlab/paired.py phase out/series after/before    # where the host's frames settle
+```
+
+- **Arms** are `NAME=BUILD[,tick-hz=N][,grace=N]`; every build directory needs its own `-DCMR_NETLAB=ON` build. An arm's options pass through to `netlab.py run`.
+- **Resuming:** results go to `out/series/repN/ARM/`, and a race already there is skipped, so an interrupted series picks up where it stopped. While `out/series/PAUSE` exists, it waits between races, to free the CPUs without spoiling a race's timing.
+- **The timing draws** depend only on `--seed`, `--reps` and the `--scenarios` list in its order, not on the arms: an arm added later gets the same timings as the rest.
+- **Confidence intervals** resample whole races within each scenario. Clients in one race share the host's timing, so they're not independent samples.
+
+Two offline replays read the traces' input lines (format at the top of `NetLab.c`). Each needs no extra races, and each is exact: it reproduces every recorded decision.
+
+- **`hostreplay.py`**: the host's per-client input handling, under the depth rule before #54 (`per-frame`) or with it (`per-underrun`). A client's uplink runs on its own clock, so its arrivals are the same whichever rule the host runs. `check` replays each run through its own build's rule, and must match. `compare` replays every 60 Hz run through both rules and reports input delay, substitutions and depth. `synth` runs synthetic uplinks (long, periodic and random stalls, heavy jitter, clock drift) through both.
+- **`clientreplay.py`**: a client's playout, playing every arrived frame (`play-all`, before the playout reserve) or with the reserve. It reconstructs the arrivals at each look from a play-all recording, checks that play-all reproduces the recorded freezes frame for frame, and replays the reserve on the same arrivals. `--pair A/B` gives the paired freeze ratio both as recorded and as it would be with the reserve on both.
+
+```sh
+python3 tools/netlab/hostreplay.py check out/series --logic before=per-frame --logic after=per-underrun
+python3 tools/netlab/hostreplay.py compare out/series --logic before=per-frame --logic after=per-underrun
+python3 tools/netlab/clientreplay.py out/series --arms before,after --pair after/before
+```
+
+The scripts use only Python's standard library. [`reports/2026-12-netplay.md`](reports/2026-12-netplay.md) is a series run this way, with the criteria set before it ran and the commands that reproduce its numbers.
 
 ## Rootless Podman
 

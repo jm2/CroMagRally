@@ -12,6 +12,12 @@
 //							also reports it as the monitor's refresh rate (lobby negotiation)
 //   CMR_NETLAB_NORENDER=1	race frames swap without drawing: a GPU that costs nothing, so
 //							the emulated display rate is exact on a machine with no GPU
+//   CMR_NETLAB_EPOCH_NS=t	a CLOCK_MONOTONIC instant every peer of a run shares; with it,
+//   CMR_NETLAB_VBLANK_OFFSET_MS=ms	the emulated display's vblanks fall ms after it, and
+//   CMR_NETLAB_START_OFFSET_MS=ms	each race loop starts at the next instant ms + k/60 s
+//							after it, so runs can repeat the peers' relative timing exactly
+//   CMR_NETLAB_WIFI=0|1	what Net_GetConnectionHint reports (the lab's links all look wired)
+//   CMR_NETLAB_GRACE=n		the host's grace re-poll count in place of GRACE_RETRIES
 //
 
 #pragma once
@@ -33,6 +39,13 @@ void	NetLab_HostSubstituted(int player);
 void	NetLab_HostCoalesced(int player, int framesSkipped);
 
 int		NetLab_ClientBufferedHostFrames(void);		// NetHigh.c
+void	NetLab_ClientSent(uint32_t seq);
+void	NetLab_HostArrival(int player, uint32_t seq);
+void	NetLab_HostDecision(int player, int queued, int depth, char action, uint32_t seq, int popped, int baseline);
+void	NetLab_HostBaseline(int player, int baseline);
+void	NetLab_HostGrace(int sleeps);
+int		NetLab_GraceRetries(int retries);
+int		NetLab_ConnectionHint(void);				// CMR_NETLAB_WIFI, or -1 to ask the OS
 
 #else
 
@@ -46,5 +59,12 @@ static inline int	NetLab_DisplayHz(void) { return 0; }
 static inline void	NetLab_HostClientQueue(int player, int targetDepth, int queued) { (void) player; (void) targetDepth; (void) queued; }
 static inline void	NetLab_HostSubstituted(int player) { (void) player; }
 static inline void	NetLab_HostCoalesced(int player, int framesSkipped) { (void) player; (void) framesSkipped; }
+static inline void	NetLab_ClientSent(uint32_t seq) { (void) seq; }
+static inline void	NetLab_HostArrival(int player, uint32_t seq) { (void) player; (void) seq; }
+static inline void	NetLab_HostDecision(int player, int queued, int depth, char action, uint32_t seq, int popped, int baseline) { (void) player; (void) queued; (void) depth; (void) action; (void) seq; (void) popped; (void) baseline; }
+static inline void	NetLab_HostBaseline(int player, int baseline) { (void) player; (void) baseline; }
+static inline void	NetLab_HostGrace(int sleeps) { (void) sleeps; }
+static inline int	NetLab_GraceRetries(int retries) { return retries; }
+static inline int	NetLab_ConnectionHint(void) { return -1; }
 
 #endif

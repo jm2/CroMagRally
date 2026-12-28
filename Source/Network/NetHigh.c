@@ -1954,6 +1954,7 @@ void ClientSend_ControlInfoToHost(void)
 	gClientOutMess.playerNum		= gMyNetworkPlayerNum;
 	gClientOutMess.pauseState		= gPlayerInfo[gMyNetworkPlayerNum].net.pauseState;
 	gClientOutMess.inputSeq			= gClientSendCounter[gMyNetworkPlayerNum]++;	// monotonic, client-owned
+	NetLab_ClientSent(gClientOutMess.inputSeq);
 	gClientOutMess.lastHostFrameSeen= gHostSendCounter;							// RTT/diagnostics
 	gClientOutMess.controlBits 		= gPlayerInfo[gMyNetworkPlayerNum].controlBits;
 	gClientOutMess.analogSteering	= gPlayerInfo[gMyNetworkPlayerNum].analogSteering;
@@ -2011,6 +2012,7 @@ void Host_PumpClientInputs(void)
 				sDepth[p].lastArrivalPC = now;
 
 					Queue_Push(p, cMsg);
+					NetLab_HostArrival(p, cMsg->inputSeq);
 				}
 				else
 				{
@@ -2085,6 +2087,7 @@ static void Host_UpdateDepth(int i)
 				sDepth[i].targetDepth = (uint8_t) dbase;
 		}
 		sDepth[i].baselineSec = now;
+		NetLab_HostBaseline(i, sDepth[i].baselineDepth);
 	}
 
 	// Decay one frame per 2s while above the live baseline and above the floor.
@@ -2119,7 +2122,9 @@ void Host_ConsumeClientInputs(void)
 
 			/* BOUNDED GRACE: re-poll a couple of times to catch near-miss kernel-buffered packets */
 
-	for (int g = 0; g < GRACE_RETRIES; g++)
+	int netLabGraceSleeps = 0;
+
+	for (int g = 0; g < NetLab_GraceRetries(GRACE_RETRIES); g++)
 	{
 		Boolean anyEmpty = false;
 		for (int i = 0; i < MAX_PLAYERS; i++)
@@ -2135,8 +2140,11 @@ void Host_ConsumeClientInputs(void)
 		if (!anyEmpty)
 			break;
 		SDL_Delay(1);
+		netLabGraceSleeps++;
 		Net_Pump();									// re-drain (host branch pumps client inputs into the queues)
 	}
+	if (netLabGraceSleeps)
+		NetLab_HostGrace(netLabGraceSleeps);
 
 	for (int i = 0; i < MAX_PLAYERS; i++)
 	{
@@ -2163,6 +2171,7 @@ void Host_ConsumeClientInputs(void)
 					/* ---- SUBSTITUTE (underrun): hold last real input, never advance the ack ---- */
 
 			NetLab_HostSubstituted(i);
+			NetLab_HostDecision(i, B, D, 'S', S->lastAppliedSeq, 0, sDepth[i].baselineDepth);
 			gPlayerInfo[i].controlBits		= S->valid ? S->controlBits : 0;
 			gPlayerInfo[i].controlBits_New	= 0;								// no new edges while silent
 			gPlayerInfo[i].analogSteering	= S->valid ? S->analogSteering : (OGLVector2D){0,0};
@@ -2213,6 +2222,7 @@ void Host_ConsumeClientInputs(void)
 			gPlayerInfo[i].analogSteering	= last.analogSteering;
 			gPlayerInfo[i].net.pauseState	= last.pauseState;
 
+			NetLab_HostDecision(i, B, D, 'C', last.inputSeq, toPop, sDepth[i].baselineDepth);
 			Host_CommitApplied(i, &last);
 			sInputFlags[i] |= INPUT_FLAG_COALESCED;
 		}
@@ -2226,6 +2236,7 @@ void Host_ConsumeClientInputs(void)
 			gPlayerInfo[i].analogSteering	= p->analogSteering;
 			gPlayerInfo[i].net.pauseState	= p->pauseState;
 
+			NetLab_HostDecision(i, B, D, 'A', p->inputSeq, 1, sDepth[i].baselineDepth);
 			Host_CommitApplied(i, p);
 			Queue_Pop(i);
 		}
@@ -2304,6 +2315,9 @@ void SampleAndSendLocalInput(Boolean* outSchedulePause)
 //
 int Net_GetConnectionHint(void)
 {
+	const int labHint = NetLab_ConnectionHint();
+	if (labHint >= 0)
+		return labHint;
 #if defined(__APPLE__) && !defined(__IOS__) && !defined(__TVOS__)
 	// macOS Implementation using SystemConfiguration
 	int isWifi = 0;
