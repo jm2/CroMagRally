@@ -10,8 +10,8 @@ with those offsets (netlab.py run --timing), in shuffled order. The arms of a pa
 only in their code, and the statistics resample pairs, not runs.
 
 usage:
-  paired.py run OUT --arm NAME=BUILD[,tick-hz=N][,grace=N] ... [--scenarios a,b] [--reps N]
-                [--seed S] [--seconds S] [--runtime R] [--timing JSON]
+  paired.py run OUT --arm NAME=BUILD[,tick-hz=N][,grace=N][,env=VAR:VALUE]... [--scenarios a,b] [--reps N]
+                [--seed S] [--seconds S] [--runtime R] [--timing JSON] [--parked]
   paired.py stats OUT A/B ...      freeze, judder and lag ratios and differences, paired, 95% CIs
   paired.py phase OUT A/B ...      where the host's decisions settle in its frame, per arm
 
@@ -51,14 +51,17 @@ def runs(root):
 def parse_arm(text):
     name, sep, rest = text.partition("=")
     if not sep or not name or not rest:
-        raise argparse.ArgumentTypeError(f"{text}: expected NAME=BUILD[,tick-hz=N][,grace=N]")
+        raise argparse.ArgumentTypeError(f"{text}: expected NAME=BUILD[,tick-hz=N][,grace=N][,env=VAR:VALUE]...")
     build, *opts = rest.split(",")
     arm = {"name": name, "build": str(Path(build).resolve())}
     for o in opts:
         k, _, v = o.partition("=")
-        if k not in ("tick-hz", "grace") or not v.isdigit():
+        if k == "env" and ":" in v and v.split(":", 1)[0]:
+            arm.setdefault("env", []).append(v.replace(":", "=", 1))	# every peer gets VAR=VALUE
+        elif k in ("tick-hz", "grace") and v.isdigit():
+            arm[k] = int(v)
+        else:
             raise argparse.ArgumentTypeError(f"{text}: unknown option {o}")
-        arm[k] = int(v)
     return arm
 
 
@@ -115,6 +118,10 @@ def cmd_run(a):
                 cmd += ["--tick-hz", str(arm["tick-hz"])]
             if "grace" in arm:
                 cmd += ["--grace", str(arm["grace"])]
+            for kv in arm.get("env", []):
+                cmd += ["--peer-env", kv]
+            if a.parked:
+                cmd += ["--parked"]
             t0 = time.time()
             r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             (dest / f"{scen}.stdout").write_text(r.stdout)
@@ -284,7 +291,9 @@ def main():
     ap.add_argument("command", choices=["run", "stats", "phase"])
     ap.add_argument("out", help="the series' results directory")
     ap.add_argument("pairs", nargs="*", metavar="A/B", help="stats, phase: arms to compare")
-    ap.add_argument("--arm", action="append", type=parse_arm, default=[], help="run: NAME=BUILD[,tick-hz=N][,grace=N]")
+    ap.add_argument("--arm", action="append", type=parse_arm, default=[],
+                    help="run: NAME=BUILD[,tick-hz=N][,grace=N][,env=VAR:VALUE]...")
+    ap.add_argument("--parked", action="store_true", help="run: every race with the cars left at the line")
     ap.add_argument("--scenarios", help="run: comma-separated (default: all)")
     ap.add_argument("--reps", type=int, default=10)
     ap.add_argument("--seed", type=int, default=1)

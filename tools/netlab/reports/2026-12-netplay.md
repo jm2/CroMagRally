@@ -112,7 +112,7 @@ The replays and statistics run on the series' results directory. The commands be
 
 ```sh
 S=uniform-60,uniform-60-wired,links-60,lan-quick,mixed-lan,mixed-wifi,weak-client,weak-host,vpn
-python3 tools/netlab/paired.py run out/2026-12 --reps 10 --seed 2027 --scenarios $S \
+python3 tools/netlab/paired.py run out/2026-12 --reps 10 --seed 2027 --scenarios $S --parked \
     --arm base=BASE/build-netlab --arm 54=PR54/build-netlab \
     --arm 53=PR53/build-netlab,tick-hz=120 --arm fix=FIX/build-netlab
 python3 tools/netlab/paired.py stats out/2026-12 54/base fix/base 53/base
@@ -126,6 +126,7 @@ python3 tools/netlab/clientreplay.py out/2026-12 --arms base,54 --pair 54/base -
 ## Caveats
 
 - **Lab only:** Podman, emulated vsync, and synthetic links on one 4-CPU machine.
+- **Parked cars:** no car moved in these races. The lab skipped the race draw, and with it the start-light countdown that releases the cars (fixed since: see the README's [caveat](../README.md#parked-cars-before-2026-12-29)). Re-run with cars driven on these timings, `fix` held as often on WiFi, bad WiFi and VPN (×1.00–1.01), and 26% more in `weak-host`, whose host now carried a real race's load. The comparisons between arms are of network timing, which barely depends on it; the absolute numbers for CPU-bound scenarios are optimistic.
 - **Sample size:** 10 reps; bad WiFi and VPN have 20 client-runs per arm.
 - **Interruptions:** a container restart interrupted rep 2, which was re-run whole. A driver bug skipped one race in rep 1; it was fixed, and the race run.
 - **A correction:** the replay-window intervals first posted on #54 and #56 resampled client-runs, not races. Clients in one race share its timing, so those intervals were slightly narrow: LAN ×1.47 [1.07, 2.06] is [1.01, 2.11] resampling races, and ×0.93 [0.84, 1.03] is [0.81, 1.07]. No verdict changes.

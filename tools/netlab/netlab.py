@@ -328,7 +328,7 @@ class Peer:
         return "".join(self.lines)
 
 
-def game_peer(rt, label, binary, spec, args, out, timing=None, grace=None):
+def game_peer(rt, label, binary, spec, args, out, timing=None, grace=None, peer_env=None):
     home = out / f"home-{label}"
     home.mkdir(exist_ok=True)
     env = dict(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", LIBGL_ALWAYS_SOFTWARE="1",
@@ -345,6 +345,7 @@ def game_peer(rt, label, binary, spec, args, out, timing=None, grace=None):
     env["CMR_NETLAB_WIFI"] = str(spec.get("hint", 1 if spec.get("link") in ("wifi", "badwifi") else 0))
     if grace is not None:
         env["CMR_NETLAB_GRACE"] = str(grace)
+    env.update(peer_env or {})
     return Peer(rt, label, [str(binary), *args], out, spec["cpu"], spec.get("cpus"), env)
 
 
@@ -498,7 +499,7 @@ def check(peers, host):
     return problems
 
 
-def run(rt, scenario_name, build, seconds, tick_hz, out, timing=None, grace=None):
+def run(rt, scenario_name, build, seconds, tick_hz, out, timing=None, grace=None, parked=False, peer_env=None):
     sc = SCENARIOS[scenario_name]
     binary = build / "CroMagRally"
     if not binary.exists():
@@ -519,6 +520,15 @@ def run(rt, scenario_name, build, seconds, tick_hz, out, timing=None, grace=None
         result["timing"] = {k: v for k, v in timing.items() if k != "epoch_ns"}
     if grace is not None:
         result["grace"] = grace
+    # Driven (the default): the host fills the empty seats with CPU cars and the AI drives every
+    # human seat on every peer, so cars race the track as in a real game, with its CPU load and
+    # terrain streaming. Parked: nobody touches the controls, as every run before this option.
+    result["cars"] = "parked" if parked else "driven"
+    peer_env = dict(peer_env or {})
+    if not parked:
+        peer_env.setdefault("CMR_NETLAB_AUTOPILOT", "1")
+    if peer_env:
+        result["peer_env"] = peer_env
     try:
         # Containers each have their own address; plain processes share loopback.
         ports = ([GAME_PORT] + [PROXY_PORT + i for i in range(1, len(sc["clients"]) + 1)] if rt.container
@@ -526,8 +536,8 @@ def run(rt, scenario_name, build, seconds, tick_hz, out, timing=None, grace=None
         game_port = ports[0]
         host = game_peer(rt, "host", binary, sc["host"],
                          ["--host", "--track", "1", "--port", str(game_port), "--no-vsync",
-                          "--smoke-test-frames", str(frames), "--smoke-net-players", str(1 + len(sc["clients"]))],
-                         out, timing, grace)
+                          "--smoke-test-frames", str(frames), "--smoke-net-players", str(1 + len(sc["clients"]))]
+                         + ([] if parked else ["--smoke-cpu-fill"]), out, timing, grace, peer_env)
         peers.append(host)
         if not host.wait_for("SMOKE: host lobby open", 60):
             raise RuntimeError("the host's lobby never opened")
@@ -550,7 +560,7 @@ def run(rt, scenario_name, build, seconds, tick_hz, out, timing=None, grace=None
         for i, c in enumerate(sc["clients"], 1):
             peers.append(game_peer(rt, f"client{i}", binary, c,
                                    ["--join-address", f"{wan_addr}:{links[i - 1]['listen']}", "--no-vsync",
-                                    "--smoke-test-frames", str(frames)], out, timing, grace))
+                                    "--smoke-test-frames", str(frames)], out, timing, grace, peer_env))
         for p in peers:
             p.wait(max(1, deadline - time.monotonic()))
         time.sleep(0.5)
@@ -725,6 +735,10 @@ def main():
     ap.add_argument("--timing", help="run: a JSON file of each peer's timing, {label: {\"vblank\": ms, "
                                      "\"start\": ms}}, on a grid shared by the run's peers (see README)")
     ap.add_argument("--grace", type=int, help="run: the host's grace re-poll count, for experiments")
+    ap.add_argument("--parked", action="store_true",
+                    help="run: leave the cars at the line, as every run did before driven cars (see README)")
+    ap.add_argument("--peer-env", action="append", default=[], metavar="VAR=VALUE",
+                    help="run: set VAR=VALUE for every game peer, e.g. a build's own A/B switch (repeatable)")
     ap.add_argument("--base", help="the image's base (image): another Ubuntu 24.04 source, "
                                    "e.g. mirror.gcr.io/library/ubuntu:24.04")
     a = ap.parse_args()
@@ -757,12 +771,17 @@ def main():
         rt.ensure_network()
     out_root = Path(a.out).resolve()
     timing = json.loads(Path(a.timing).read_text()) if a.timing else None
+    bad = [kv for kv in a.peer_env if "=" not in kv or not kv.split("=", 1)[0]]
+    if bad:
+        sys.exit(f"--peer-env takes VAR=VALUE: {bad}")
+    peer_env = dict(kv.split("=", 1) for kv in a.peer_env)
     failed = 0
     for rep in range(1, a.repeat + 1):
         for scenario in a.args:
             tag = f"{scenario}-{build_tag(build)}" + (f"-{rep}" if a.repeat > 1 else "")
             with claim(out_root / tag):
-                r = run(rt, scenario, build, a.seconds, a.tick_hz, out_root / tag, timing, a.grace)
+                r = run(rt, scenario, build, a.seconds, a.tick_hz, out_root / tag, timing, a.grace,
+                        a.parked, peer_env)
             print(summarize(r), flush=True)
             failed += not r["pass"]
     return 1 if failed else 0

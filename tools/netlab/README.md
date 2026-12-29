@@ -46,6 +46,10 @@ python3 tools/netlab/netlab.py run links-60 --build build-after --repeat 3
 python3 tools/netlab/netlab.py compare 'netlab-out/links-60-*/result.json'
 ```
 
+**Cars race.** By default the host fills the empty seats with CPU cars and the AI drives every human seat on every peer, so the cars race the track with a real race's CPU load and terrain streaming (`--smoke-cpu-fill`, `CMR_NETLAB_AUTOPILOT`). `--parked` leaves them at the line with nobody at the controls. Every run before this option had parked cars (see the [caveat](#parked-cars-before-2026-12-29)).
+
+**A build's own switches.** `--peer-env VAR=VALUE` (repeatable) sets an environment variable on every game peer, for a build's A/B switch.
+
 That compares runs whose peers started at unrelated moments. Where each client's frames fall against the host's matters a lot for its freezes, so for a verdict on a change use [paired experiments](#paired-experiments) instead.
 
 ## What a run checks, and what it measures
@@ -88,6 +92,9 @@ For the host, about each client:
 | `CMR_NETLAB_EPOCH_NS=t` with `CMR_NETLAB_VBLANK_OFFSET_MS=ms` and `CMR_NETLAB_START_OFFSET_MS=ms` | A `CLOCK_MONOTONIC` instant the run's peers share. The emulated display's vblanks fall `ms` after it, and each race loop waits for the next instant `ms` + k/60 s after it. `netlab.py run --timing` sets these, so a run can repeat the peers' relative timing exactly. |
 | `CMR_NETLAB_WIFI=0\|1` | What `Net_GetConnectionHint` reports. The lab's links all look wired to the OS, so `netlab.py` reports the link the scenario models: a WiFi or bad-WiFi client seeds the host's input depth as a real WiFi one would. A scenario's client can override it with `hint`. |
 | `CMR_NETLAB_GRACE=n` | The host's grace re-poll count, in place of `GRACE_RETRIES` (`netlab.py run --grace`). For experiments. |
+| `CMR_NETLAB_AUTOPILOT=1` | The AI drives every human seat. Set on every peer alike (as `netlab.py run` does unless `--parked`), it keeps them in step: the AI reads only simulation state. |
+
+With `CMR_NETLAB_NORENDER`, the hooks also count the start light down, once a frame, as the infobar's draw would. Its going green is what releases the cars, so without this they never leave the line. Traces carry each car's position after every simulation step (`P` lines) and the frame each peer's light went green (`L`), for measuring what the cars did.
 
 In any other build, the hooks are empty inline functions. The option is Linux-only (CMake stops with an error elsewhere): the traces line up by `CLOCK_MONOTONIC`, which every process on one Linux machine shares. The scripts need Python 3.9 or later.
 
@@ -122,7 +129,7 @@ python3 tools/netlab/paired.py stats out/series after/before    # freeze ratio, 
 python3 tools/netlab/paired.py phase out/series after/before    # where the host's frames settle
 ```
 
-- **Arms** are `NAME=BUILD[,tick-hz=N][,grace=N]`; every build directory needs its own `-DCMR_NETLAB=ON` build. An arm's options pass through to `netlab.py run`.
+- **Arms** are `NAME=BUILD[,tick-hz=N][,grace=N][,env=VAR:VALUE]...`; every build directory needs its own `-DCMR_NETLAB=ON` build. An arm's options pass through to `netlab.py run` (`env` as `--peer-env`), so one build can be two arms that differ only in a switch. `--parked` applies to every race.
 - **Resuming:** results go to `out/series/repN/ARM/`, and a race already there is skipped, so an interrupted series picks up where it stopped. While `out/series/PAUSE` exists, it waits between races, to free the CPUs without spoiling a race's timing.
 - **The timing draws** depend only on `--seed`, `--reps` and the `--scenarios` list in its order, not on the arms: an arm added later gets the same timings as the rest.
 - **Confidence intervals** resample whole races within each scenario. Clients in one race share the host's timing, so they're not independent samples.
@@ -139,6 +146,12 @@ python3 tools/netlab/clientreplay.py out/series --arms before,after --pair after
 ```
 
 The scripts use only Python's standard library. [`reports/2026-12-netplay.md`](reports/2026-12-netplay.md) is a series run this way, with the criteria set before it ran and the commands that reproduce its numbers.
+
+## Parked cars before 2026-12-29
+
+Until driven cars, no car moved in a lab race. With `CMR_NETLAB_NORENDER` the race draw is skipped, and with it the infobar's start-light countdown, so the light never went green; nobody was at the controls either. That covers every run before then, including the [December report](reports/2026-12-netplay.md).
+
+Network timing barely depends on it. #56's reserve, re-run with cars driven on the December series' exact timings (seed 2027, 5 reps), held as often as it had parked: ×1.01 (95% CI 0.99–1.04) on WiFi, ×1.00 on bad WiFi and VPN. CPU load does: `weak-host` held 26% more (564 vs 446 ms per client-race), which made LAN ×1.23 (1.12–1.38) overall. So the December lab's absolute numbers for CPU-bound scenarios are optimistic.
 
 ## Rootless Podman
 

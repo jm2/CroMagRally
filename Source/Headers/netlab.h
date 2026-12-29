@@ -18,6 +18,9 @@
 //							after it, so runs can repeat the peers' relative timing exactly
 //   CMR_NETLAB_WIFI=0|1	what Net_GetConnectionHint reports (the lab's links all look wired)
 //   CMR_NETLAB_GRACE=n		the host's grace re-poll count in place of GRACE_RETRIES
+//   CMR_NETLAB_AUTOPILOT=1	the AI drives every human seat (set on every peer alike, it reads
+//							only simulation state, so peers stay in step): cars race as in
+//							a real game instead of sitting at the line with no one at the wheel
 //
 
 #pragma once
@@ -47,6 +50,9 @@ void	NetLab_HostGrace(int sleeps);
 int		NetLab_GraceRetries(int retries);
 int		NetLab_ConnectionHint(void);				// CMR_NETLAB_WIFI, or -1 to ask the OS
 
+void	NetLab_SimStep(void);						// GameSimulation.c: a network race stepped a frame
+void	NetLab_Cars(char kind, uint32_t simFrame, float value, int numCars, const float *xyz);
+
 #else
 
 static inline void	NetLab_RaceStart(void) {}
@@ -66,5 +72,9 @@ static inline void	NetLab_HostBaseline(int player, int baseline) { (void) player
 static inline void	NetLab_HostGrace(int sleeps) { (void) sleeps; }
 static inline int	NetLab_GraceRetries(int retries) { return retries; }
 static inline int	NetLab_ConnectionHint(void) { return -1; }
+
+static inline void	NetLab_SimStep(void) {}
+static inline void	NetLab_Cars(char kind, uint32_t simFrame, float value, int numCars, const float *xyz)
+	{ (void) kind; (void) simFrame; (void) value; (void) numCars; (void) xyz; }
 
 #endif

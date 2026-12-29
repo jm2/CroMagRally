@@ -1,6 +1,7 @@
 #include "game.h"
 #include "network.h"
 #include "miscscreens.h"
+#include "netlab.h"
 
 Boolean IsGameSimulationComplete(void)
 {
@@ -44,6 +45,7 @@ Boolean StepGameSimulation(Boolean showPauseScreen)
 		if (gTrackCompleted)
 			gTrackCompletedCoolDownTimer = GAME_MAX(0.0f,
 				gTrackCompletedCoolDownTimer - gFramesPerSecondFrac);
+		NetLab_SimStep();
 	}
 	return IsGameSimulationComplete();
 }

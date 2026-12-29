@@ -39,6 +39,15 @@
 //   G <t> <sleeps>
 //		the host's grace re-poll slept that many times this frame, waiting for a late input
 //
+// Car lines, for measuring what the cars did (and what was drawn of them):
+//
+//   L <t> <simFrame>
+//		the start light went green on this peer, releasing the cars, at that sim frame
+//   P <t> <simFrame> <ticks> <x y z>...
+//		every car's position after a network race's simulation step, in player order (0 0 0
+//		for an empty seat); ticks is the step's dt in ticks of tick_hz (1 normally; more on
+//		master after the host stalls, whose next frame's dt covers the stall)
+//
 
 #if CMR_NETLAB
 
@@ -66,6 +75,7 @@ typedef struct
 
 static NetLabClientInput	sHostInput[MAX_PLAYERS];
 static FILE					*sTrace;
+static bool					sCarsReleased;			// this race's L line is written
 static bool					sInitialized;
 static bool					sNullRender;
 static uint64_t				sVblankNS, sVblankOriginNS;
@@ -148,6 +158,16 @@ bool NetLab_SkipRaceDraw(void)
 	if (!sNullRender)
 		return false;
 	ReleaseUnusedSuperTiles();		// the end of DrawTerrain, as OGL_DrawScene does for a backgrounded app: else the pool fills up
+
+	// The start light counts down in the infobar's draw (Infobar_DrawStartingLight), and its
+	// going green is what releases the cars: count it down here as that draw would, once a
+	// frame, or the cars never leave the line.
+	if (!gSimulationPaused && gStartingLightTimer > 0.0f && gCameraStartupTimer < .2f)
+	{
+		gStartingLightTimer -= gFramesPerSecondFrac / (float) gNumSplitScreenPanes;
+		if (gStartingLightTimer <= 1.0f)
+			gNoCarControls = false;
+	}
 	SDL_GL_SwapWindow(gSDLWindow);
 	NetLab_AfterSwap();
 	return true;
@@ -170,6 +190,10 @@ void NetLab_RaceStart(void)
 			;
 	}
 	SDL_memset(sHostInput, 0, sizeof(sHostInput));
+	sCarsReleased = false;
+	const char *ap = getenv("CMR_NETLAB_AUTOPILOT");
+	if (ap && *ap == '1' && gNetGameInProgress)
+		gAutoPilot = true;							// a lab peer plays one race, then exits
 	if (!sTrace)
 		return;
 	fprintf(sTrace, "R %llu role=%s me=%d tick_hz=%d display_hz=%g\n", (unsigned long long) NowNS(),
@@ -182,6 +206,11 @@ void NetLab_RaceFrame(uint32_t simFrameBefore, float alpha, int holding)
 {
 	if (!sTrace)
 		return;
+	if (!gNoCarControls && !sCarsReleased)
+	{
+		sCarsReleased = true;
+		fprintf(sTrace, "L %llu %u\n", (unsigned long long) NowNS(), (unsigned) gSimulationFrame);
+	}
 
 	NetLabClientInput all = {0};
 	for (int i = 0; i < MAX_PLAYERS; i++)
@@ -293,6 +322,38 @@ void NetLab_HostBaseline(int player, int baseline)
 	Init();
 	if (sTrace)
 		fprintf(sTrace, "B %llu %d %d\n", (unsigned long long) NowNS(), player, baseline);
+}
+
+/*************************** CARS *******************************/
+
+void NetLab_Cars(char kind, uint32_t simFrame, float value, int numCars, const float *xyz)
+{
+	if (!sTrace)
+		return;
+	fprintf(sTrace, "%c %llu %u %.4f", kind, (unsigned long long) NowNS(), (unsigned) simFrame, value);
+	for (int i = 0; i < numCars; i++)
+		fprintf(sTrace, " %.2f %.2f %.2f", xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]);
+	fputc('\n', sTrace);
+}
+
+
+void NetLab_SimStep(void)
+{
+	if (!sTrace || !gNetGameInProgress)
+		return;
+	float xyz[MAX_PLAYERS * 3] = {0};
+	const int n = gNumTotalPlayers < MAX_PLAYERS ? gNumTotalPlayers : MAX_PLAYERS;
+	for (int i = 0; i < n; i++)
+	{
+		const ObjNode *car = gPlayerInfo[i].objNode;
+		if (car && car->CType != INVALID_NODE_FLAG)
+		{
+			xyz[3 * i + 0] = car->Coord.x;
+			xyz[3 * i + 1] = car->Coord.y;
+			xyz[3 * i + 2] = car->Coord.z;
+		}
+	}
+	NetLab_Cars('P', gSimulationFrame, gFramesPerSecondFrac * (float) (gTargetFPS > 0 ? gTargetFPS : 60), n, xyz);
 }
 
 #else
