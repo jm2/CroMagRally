@@ -6,6 +6,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 static std::string LoadAssetText(const char* path)
 {
@@ -16,9 +17,33 @@ static std::string LoadAssetText(const char* path)
     return std::string(static_cast<const char*>(bytes.get()), size);
 }
 
+fs::path AndroidAssetExtractionRoot(const fs::path& prefPath)
+{
+    return prefPath / "ExtractedAssets";
+}
+
+void RemoveLegacyAndroidAssets(const fs::path& prefPath)
+{
+    // Data.new and Data.old only waste space, but a Data left behind would keep shadowing
+    // the APK, and extraction would install its stale bytes as current.
+    for (const char* name : {"Data.new", "Data.old"})
+    {
+        std::error_code error;
+        fs::remove_all(prefPath / name, error);
+        if (error)
+            SDL_Log("Couldn't remove legacy extracted assets %s: %s", name, error.message().c_str());
+    }
+    fs::remove_all(prefPath / "Data");
+}
+
 void ExtractAndroidAssets(const fs::path& destinationRoot)
 {
-    const std::string contentId = LoadAssetText("Data/content.sha256");
+    ExtractAndroidAssets(destinationRoot, [](const char* path) { return LoadAssetText(path); });
+}
+
+void ExtractAndroidAssets(const fs::path& destinationRoot, const PackagedAssetReader& readPackaged)
+{
+    const std::string contentId = readPackaged("Data/content.sha256");
     if (contentId.size() != 64 || !std::all_of(contentId.begin(), contentId.end(), [](char c) {
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         }))
@@ -56,7 +81,7 @@ void ExtractAndroidAssets(const fs::path& destinationRoot)
     fs::create_directories(staging);
     try
     {
-        std::istringstream manifest(LoadAssetText("Data/files.txt"));
+        std::istringstream manifest(readPackaged("Data/files.txt"));
         std::string line;
         while (std::getline(manifest, line))
         {
@@ -87,7 +112,7 @@ void ExtractAndroidAssets(const fs::path& destinationRoot)
 
             const fs::path output = staging / relative;
             fs::create_directories(output.parent_path());
-            const std::string bytes = LoadAssetText(asset.generic_string().c_str());
+            const std::string bytes = readPackaged(asset.generic_string().c_str());
             if (!SDL_SaveFile(reinterpret_cast<const char*>(output.u8string().c_str()), bytes.data(), bytes.size()))
                 throw std::runtime_error("Couldn't save extracted asset: " + line);
         }
