@@ -1,0 +1,75 @@
+From a2439054907fa9538a7fbb0591140487b1020f92 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 14:57:21 +0000
+Subject: [PATCH] Lab only: trace where each car was drawn (X lines)
+
+---
+ Source/Network/NetSmooth.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/Source/Network/NetSmooth.c b/Source/Network/NetSmooth.c
+index cedd730..28996b6 100644
+--- a/Source/Network/NetSmooth.c
++++ b/Source/Network/NetSmooth.c
+@@ -1,6 +1,7 @@
+ #include "game.h"
+ #include "net_smooth.h"
+ #include "client_extrapolate.h"
++#include "netlab.h"
+ 
+ #include <math.h>
+ #include <string.h>
+@@ -23,6 +24,24 @@ static int					gNumSaved;
+ static OGLCameraPlacement	gSavedCamera;
+ static Boolean				gCameraSaved;
+ 
++// Lab only: where each car was drawn this frame (X lines: <simFrame> <lead> <x y z>...).
++static void TraceDrawn(float lead, const OGLVector3D *offsets)
++{
++	float xyz[MAX_PLAYERS * 3] = {0};
++	const int n = gNumTotalPlayers < MAX_PLAYERS ? gNumTotalPlayers : MAX_PLAYERS;
++	for (int i = 0; i < n; i++)
++	{
++		const ObjNode *car = gPlayerInfo[i].objNode;
++		if (car && car->CType != INVALID_NODE_FLAG)
++		{
++			xyz[3 * i + 0] = car->Coord.x + offsets[i].x;
++			xyz[3 * i + 1] = car->Coord.y + offsets[i].y;
++			xyz[3 * i + 2] = car->Coord.z + offsets[i].z;
++		}
++	}
++	NetLab_Cars('X', gSimulationFrame, lead, n, xyz);
++}
++
+ 
+ static Boolean IsLiveNode(const ObjNode *node)
+ {
+@@ -81,6 +100,9 @@ void NetSmooth_BeginDraw(void)
+ 	gCameraSaved = false;
+ 
+ 	const float lead = GetClientExtrapolationLead();
++	OGLVector3D drawn[MAX_PLAYERS] = {{0}};
++	if (gIsNetworkClient && gNetGameInProgress && lead == 0.0f)
++		TraceDrawn(0.0f, drawn);
+ 	if (lead == 0.0f || !gIsNetworkClient || !gNetGameInProgress)
+ 		return;
+ 
+@@ -113,6 +135,7 @@ void NetSmooth_BeginDraw(void)
+ 		world.value[M03] = pivot.x + step.x * lead - turned.x;
+ 		world.value[M13] = pivot.y + step.y * lead - turned.y;
+ 		world.value[M23] = pivot.z + step.z * lead - turned.z;
++		drawn[i] = (OGLVector3D) { step.x * lead, step.y * lead, step.z * lead };
+ 
+ 		for (ObjNode *node = car; IsLiveNode(node); node = node->ChainNode)
+ 		{
+@@ -137,6 +160,7 @@ void NetSmooth_BeginDraw(void)
+ 			cam->pointOfInterest.z += step.z * lead;
+ 		}
+ 	}
++	TraceDrawn(lead, drawn);
+ }
+ 
+ 
+-- 
+2.43.0
+

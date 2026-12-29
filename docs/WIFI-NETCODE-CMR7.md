@@ -1275,6 +1275,29 @@ wait; python3 tools/soak/summarize.py *.csv   # asserts acceptance + prints UDP 
 
 **Effort:** 3-4 dev-days. Independently shippable as optional polish behind gEnableVisualExtrapolation, but ONLY after Stage 3 (hard dependency on the hold-last hook + StepGameSimulation factoring). No wire-format change, no new threads, no engine-core change — one new ~200-line file plus three small Main.c hooks and a header decl. Most of the time is the determinism soak + A/B playtest validation, not the code.
 
+**As built (prototype, branch `claude/visual-extrapolation`, 2026-12-29; not merged).** On top of the playout reserve (#56). It differs from the spec below where the lab said to:
+- **What moves.** Every car (body, wheels, head, shadows) and the local player's camera, by its last step's per-tick velocity and turn rate. The spec froze the camera and left the own car off; with the reserve the own car is where a hold shows most, so both move. Scenery, particles and other objects hold. Matrices and the camera are put back right after the scene is drawn, so the simulation never sees the guess.
+- **The lead, in ticks** (`Source/Network/ClientExtrapolate.c`): a hold adds a tick, up to 6 (100 ms at 60 Hz), and only a hold at the cap is a visible freeze. Each step pays back the ticks it covered, so a long host frame after a stall pays back several. A frame that applies one host frame eases the lead 1/8 tick toward zero. After a burst the lead may go to −1, which draws the cars a tick in the past, where the last step had them. The first version clamped at 0, and fast LAN clients then jumped a frame twice as often as with the reserve alone (0.25% of frames against 0.11%).
+- **The reserve** rises only for a visible freeze (`ClientReserve_PlayedHold`), so a hold the picture hides keeps no frame in hand.
+- **`CMR_EXTRAPOLATE=0`** turns it off, giving the reserve alone.
+
+Lab results: the test bed (#55), 90 paired races (seed 2027, 5 reps, 9 scenarios, 30 s, cars driven by the AI), 290 client-runs. Each is against the reserve alone on the same timings. A glitch is a frame whose cars are more than one frame of their motion from where smooth playback would draw them. `tools/netlab/extrapolation.py` computes all of this:
+
+| Link | Visible freeze, ms per client-race | Ratio (95% CI) | Lag | Glitches |
+|---|---|---|---|---|
+| LAN | 116 → 17 | ×0.15 (0.10–0.21) | −2.8 ms | fast LAN 0.00–0.19% (reserve alone 0.00–0.79%) |
+| WiFi | 626 → 73 | ×0.12 (0.11–0.12) | −6.0 ms | 0.86% → 0.20% |
+| bad WiFi | 4349 → 1750 | ×0.40 (0.39–0.42) | −10.5 ms | 7.13% → 7.31% |
+| VPN | 917 → 237 | ×0.26 (0.25–0.26) | −16.5 ms | 1.41% → 1.15% |
+
+A moving car covers a median 69 units a tick (a wheelbase is about 170). At p99, a guess is off by 0.6 frames of that motion on LAN, 1.1 on WiFi, 1.5 on VPN and 1.9 on bad WiFi; the worst is about 400 units. Drawing behind is exact, since the simulation already had those positions.
+
+Open before this could ship:
+- **A client slower than the tick** (the `weak-client` scenario's 0.4-CPU peer, drawing about 33 frames a second) applies two or more host frames on two frames in three. It sits a tick behind on 97% of frames, which is +9 ms of lag with no smoother motion (glitches 31% → 33% of its frames). Drawing behind should switch off when most frames step more than once.
+- **A slow host** (`weak-host`, frames up to 180 ms): freezes fall ×0.18, but glitches rise from 0.15% to 0.53% of LAN frames, because guesses run on through long stalls.
+- The lab measures positions, not pixels, and nobody has played it. Turning a cap-length guess (100 ms) into a visible snap back is a feel question for a playtest.
+- That series' lab build also wrote per-step positions on the host, which slowed CPU-capped hosts. #55 has since dropped those lines. Both arms carried them, so the pairs hold.
+
 **Objective.** Replace Stage 3's "hold-last-frame" (re-render the identical previous frame when the client's host-packet ring is empty) with short, bounded visual extrapolation so a downlink gap shows continued apparent motion instead of a frozen image. On a held client frame, advance every car's Coord/Rot.y by its own engine velocity (Delta units/s, DeltaRot.y rad/s) × elapsed-since-last-real-step (capped 100 ms), rebuild the car body's BaseTransformMatrix AND re-anchor its chained wheel/head (and shadow) matrices, render, then restore every touched field bit-for-bit. The pass is a PURE render-time transform that touches no simulation state (no gSimulationFrame, no synced RNG draw) and is fully reverted before any sim step, so it cannot perturb lockstep — determinism is preserved by construction. Camera is intentionally frozen (it follows from not calling UpdateCameras on a held frame; OGL re-uses the last cameraPlacement), and own-car extrapolation defaults OFF to avoid the local car sliding under a static camera. Ship only if Stage 5 playtests show hold-last feels insufficient; gate behind gEnableVisualExtrapolation. Hard dependency: Stage 3 must have landed (the empty-ring hold-last branch, StepGameSimulation() factoring, and a per-frame "held this frame" signal).
 
 
