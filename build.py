@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import hashlib
 import glob
+import json
 import multiprocessing
 import os
 import os.path
@@ -68,6 +69,27 @@ if SYSTEM == "Windows":
 
 #----------------------------------------------------------------
 
+def find_visual_studio_generator():
+    """Name the generator for the newest Visual Studio with C++ tools that this CMake supports."""
+    years = {15: "2017", 16: "2019", 17: "2022", 18: "2026"}
+    vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                           "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    try:
+        instances = json.loads(subprocess.run(
+            [vswhere, "-sort", "-prerelease", "-products", "*", "-requiresAny", "-requires",
+             "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+             "Microsoft.VisualStudio.Component.VC.Tools.ARM64", "-format", "json", "-utf8"],
+            capture_output=True, encoding="utf-8", check=True).stdout)
+        supported = subprocess.run(["cmake", "--help"], capture_output=True, text=True, check=True).stdout
+        for instance in instances:  # newest first
+            major = int(instance["installationVersion"].split(".")[0])
+            year = years.get(major) or instance.get("catalog", {}).get("productLineVersion")
+            if year and f"Visual Studio {major} {year}" in supported:
+                return f"Visual Studio {major} {year}"
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
 parser = argparse.ArgumentParser(description=f"Configure, build, and package {game_name_human} {game_ver}")
 
 if SYSTEM == "Darwin":
@@ -77,14 +99,16 @@ if SYSTEM == "Darwin":
     help_build = "build app from Xcode project"
     help_package = "package up the game into a DMG"
 elif SYSTEM == "Windows":
-    # Let CMake pick the newest Visual Studio installed: naming one fails on machines without it.
-    default_generator = None
+    # The Windows steps need a Visual Studio generator, so name one rather than leave the choice
+    # to CMake, which would follow CMAKE_GENERATOR. Use the newest installed that this CMake can
+    # generate for, so a machine with only Visual Studio 2022 works.
+    default_generator = find_visual_studio_generator() or "Visual Studio 18 2026"
     if MACHINE == "ARM64":
         default_architecture = "ARM64"
     else:
         default_architecture = "x64"
-    help_configure = "generate Visual Studio solution"
-    help_build = "build exe from Visual Studio solution"
+    help_configure = f"generate {default_generator} solution"
+    help_build = f"build exe from {default_generator} solution"
     help_package = "package up the game into a ZIP"
 else:
     default_generator = None
