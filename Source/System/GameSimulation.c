@@ -77,6 +77,7 @@ Boolean AdvanceClientSimulation(Boolean showPauseScreen)
 	Boolean terrainUpdated = false;
 	int duplicates = 0;
 	int steps = 0;
+	float ticks = 0.0f;
 	const int buffered = Client_GetBufferedHostFrames();
 	const int budget = ClientReserve_Plan(&gClientReserve, buffered, gClientCatchUpMax);
 	while (steps < budget
@@ -87,6 +88,7 @@ Boolean AdvanceClientSimulation(Boolean showPauseScreen)
 		{
 			Boolean complete = StepGameSimulation(showPauseScreen);
 			NetSmooth_RecordStep();						// each car's motion, for the picture to run on
+			ticks += ClientExtrap_StepTicks(gFramesPerSecondFrac, gTargetFPS);	// the host's dt for this frame
 			terrainUpdated = true;
 			if (complete)
 			{
@@ -110,7 +112,7 @@ Boolean AdvanceClientSimulation(Boolean showPauseScreen)
 		// A hold the picture runs through isn't a freeze yet: the reserve answers only the
 		// ones that outlast the extrapolation.
 		const bool holding = steps == 0 && buffered <= 0;
-		const bool visible = ClientExtrap_Played(&gClientExtrapolation, steps, holding);
+		const bool visible = ClientExtrap_Played(&gClientExtrapolation, steps, ticks, holding);
 		ClientReserve_PlayedHold(&gClientReserve, buffered, steps, visible);
 	}
 	if (!terrainUpdated)

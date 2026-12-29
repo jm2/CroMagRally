@@ -10,7 +10,7 @@
 
 Boolean gGameOver, gTrackCompleted, gSimulationPaused;
 Boolean gIsNetworkClient, gNetGameInProgress;
-int gClientCatchUpMax;
+int gClientCatchUpMax, gTargetFPS;
 Boolean gClientExtrapolate;
 float gTrackCompletedCoolDownTimer, gFramesPerSecondFrac;
 uint32_t gSimulationFrame;
@@ -120,22 +120,24 @@ static void TestReserveKeepsFrameQueued(void)
 static void TestHiddenHoldKeepsNoFrame(void)
 {
 	gClientExtrapolate = true;
+	gTargetFPS = 8;								// dt x 8: host frames of 1, 2, 4, 2 and 1 ticks
 	Reset();
 	available = 1;
 	CHECK(AdvanceClientSimulation(false));		// the first host frame starts the race
 	CHECK(!AdvanceClientSimulation(false));		// a hold the picture runs through
 	CHECK(GetClientExtrapolationLead() == 1.0f);
-	available = 3;								// two arrive: both applied, the lead paid back
+	available = 3;								// two arrive (6 ticks): both applied, the lead paid back
 	CHECK(AdvanceClientSimulation(false));
 	CHECK(packet == 3 && GetClientExtrapolationLead() == 0.0f);
 	for (int i = 0; i <= CLIENT_EXTRAP_MAX_FRAMES; i++)	// a hold that outlasts the extrapolation
 		CHECK(!AdvanceClientSimulation(false));
 	CHECK(GetClientExtrapolationLead() == (float) CLIENT_EXTRAP_MAX_FRAMES);
-	available = 6;								// three arrive: two applied, one kept in hand
+	available = 6;								// three arrive: two applied (3 ticks), one kept in hand
 	CHECK(AdvanceClientSimulation(false));
 	CHECK(packet == 5 && available - packet == 1);
-	CHECK(GetClientExtrapolationLead() == (float) CLIENT_EXTRAP_MAX_FRAMES - 1.0f);
+	CHECK(GetClientExtrapolationLead() == (float) CLIENT_EXTRAP_MAX_FRAMES + 1.0f - 3.0f);
 	gClientExtrapolate = false;
+	gTargetFPS = 0;
 }
 
 int main(void)

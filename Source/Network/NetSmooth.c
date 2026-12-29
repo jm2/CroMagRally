@@ -1,17 +1,19 @@
 #include "game.h"
 #include "net_smooth.h"
+#include "client_extrapolate.h"
 
 #include <math.h>
 #include <string.h>
 
 #define MAX_SMOOTH_NODES	(MAX_PLAYERS * 16)	// a car, its wheels and head, and their shadows
-#define MAX_STEP_DISTANCE	200.0f				// units a frame; more is a respawn, not driving
-#define MAX_TURN_PER_FRAME	0.2f				// radians; more is a spin we won't guess at
+#define MAX_SPEED			200.0f				// units a tick; faster is a respawn, not driving
+#define MAX_TURN_PER_TICK	0.2f				// radians; more is a spin we won't guess at
 
 typedef struct
 {
 	OGLPoint3D	pos[2];							// the car after its last two steps
 	float		rotY[2];
+	float		ticks;							// how long the last step was: 1 normally, more after a host stall
 	int			count;
 } CarHistory;
 
@@ -51,6 +53,7 @@ void NetSmooth_RecordStep(void)
 		h->rotY[0] = h->rotY[1];
 		h->pos[1] = car->Coord;
 		h->rotY[1] = car->Rot.y;
+		h->ticks = ClientExtrap_StepTicks(gFramesPerSecondFrac, gTargetFPS);
 		if (h->count < 2)
 			h->count++;
 	}
@@ -88,14 +91,15 @@ void NetSmooth_BeginDraw(void)
 		if (h->count < 2 || !IsLiveNode(car))
 			continue;
 
-				/* THE LAST STEP'S MOTION AND TURN, RUN ON FOR `lead` FRAMES */
+				/* THE LAST STEP'S VELOCITY AND TURN RATE, PER TICK, RUN ON FOR `lead` TICKS */
 
-		const OGLVector3D step = { h->pos[1].x - h->pos[0].x, h->pos[1].y - h->pos[0].y, h->pos[1].z - h->pos[0].z };
-		if (sqrtf(step.x * step.x + step.y * step.y + step.z * step.z) > MAX_STEP_DISTANCE)
+		const float per = 1.0f / h->ticks;
+		const OGLVector3D step = { (h->pos[1].x - h->pos[0].x) * per, (h->pos[1].y - h->pos[0].y) * per,
+								   (h->pos[1].z - h->pos[0].z) * per };
+		if (sqrtf(step.x * step.x + step.y * step.y + step.z * step.z) > MAX_SPEED)
 			continue;
-		float turn = h->rotY[1] - h->rotY[0];
-		turn = remainderf(turn, 2.0f * PI);
-		if (fabsf(turn) > MAX_TURN_PER_FRAME)
+		float turn = remainderf(h->rotY[1] - h->rotY[0], 2.0f * PI) * per;
+		if (fabsf(turn) > MAX_TURN_PER_TICK)
 			turn = 0.0f;
 
 				/* WORLD MOVE: TURN ABOUT THE CAR, THEN SHIFT */
