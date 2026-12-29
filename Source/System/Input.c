@@ -569,6 +569,9 @@ void DoSDLMaintenance(void) {
 
   // Keep layout fresh for finger hit-testing on this frame.
   RefreshTouchLayout();
+  // Clear fingers held across a Menu/Racing switch now, before this frame's touch events,
+  // so a tap on a newly opened menu in this frame isn't cleared along with them.
+  TouchControls_SyncContext(&gTouchState, &gTouchLayout);
 
   /**********************/
   /* DO SDL MAINTENANCE */
