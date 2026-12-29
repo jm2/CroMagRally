@@ -16,9 +16,15 @@
 //    frames pays k - 1, and so does one host frame of k ticks (after the host itself stalled,
 //    its next frame's dt covers the stall). The picture keeps moving forward one tick a frame
 //    while the simulation catches up under it, and never jumps back in time.
-//  - A frame that applies one host frame while lead remains pays back CLIENT_EXTRAP_DECAY of a
-//    tick (the picture runs that much slow for a moment), so lead can't settle on top of the
-//    frames the playout reserve keeps in hand.
+//  - Past zero, the lead goes negative: after a burst (two host frames in one display frame,
+//    with nothing to pay back) the picture draws the cars up to CLIENT_EXTRAP_BEHIND_FRAMES in
+//    the past, where the last step had them: no guess, and no jump. Only beyond that does it
+//    jump, by the rest.
+//  - A frame that applies one host frame eases the lead CLIENT_EXTRAP_DECAY of a tick back
+//    toward zero (the picture runs that much slow, or fast, for a moment), so lead can't
+//    settle on top of the frames the playout reserve keeps in hand, nor lag behind for good.
+//  - A hold spends any lag first: from behind, the picture catches up to the simulation
+//    before it has to guess.
 //
 // The guess is wrong when a car turns, brakes or crashes during the gap; the picture then
 // corrects toward where the simulation puts the car as the lead is paid back.
@@ -26,6 +32,7 @@
 
 #define CLIENT_EXTRAP_MAX_FRAMES	6			// ticks: 100 ms at 60 Hz
 #define CLIENT_EXTRAP_DECAY			0.125f		// lead paid back by a frame without catch-up
+#define CLIENT_EXTRAP_BEHIND_FRAMES	1			// ticks the picture may draw in the past (exact: the last step)
 
 // How many ticks a step of `dt` seconds covers: 1 normally, more for a host frame after a stall.
 static inline float ClientExtrap_StepTicks(float dt, int tickHz)
@@ -36,7 +43,7 @@ static inline float ClientExtrap_StepTicks(float dt, int tickHz)
 
 typedef struct
 {
-	float	lead;						// ticks the picture runs ahead of the simulation
+	float	lead;						// ticks the picture runs ahead of the simulation (behind if negative)
 	bool	started;					// a host frame was applied: a hold before the first is the race's start
 	bool	enabled;					// off: never runs ahead, and every hold is a visible freeze
 } ClientExtrapolation;

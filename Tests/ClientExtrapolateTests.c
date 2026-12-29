@@ -26,6 +26,7 @@ static void TestHoldRunsAheadToCap(void)
 }
 
 // Catch-up pays the lead back one frame per extra step; displayed time never goes back.
+// Past zero, the picture draws up to CLIENT_EXTRAP_BEHIND_FRAMES in the past rather than jump.
 static void TestCatchUpPaysLeadBack(void)
 {
 	ClientExtrapolation e;
@@ -38,7 +39,39 @@ static void TestCatchUpPaysLeadBack(void)
 	CHECK(e.lead == 2.0f);
 	ClientExtrap_Played(&e, 3, 3.0f, false);
 	CHECK(e.lead == 0.0f);
-	ClientExtrap_Played(&e, 3, 3.0f, false);				// past zero is today's catch-up: no lead to pay
+	ClientExtrap_Played(&e, 3, 3.0f, false);				// two ticks past zero: one drawn behind, one jumped
+	CHECK(e.lead == -(float) CLIENT_EXTRAP_BEHIND_FRAMES);
+}
+
+
+// A burst with no lead to pay draws a frame behind, then eases back to the simulation.
+static void TestBurstDrawsBehind(void)
+{
+	ClientExtrapolation e;
+	ClientExtrap_Reset(&e, true);
+	ClientExtrap_Played(&e, 1, 1.0f, false);
+	CHECK(!ClientExtrap_Played(&e, 2, 2.0f, false));		// two host frames at once
+	CHECK(e.lead == -1.0f);
+	int frames = 0;
+	while (e.lead < 0.0f && frames < 100)
+	{
+		ClientExtrap_Played(&e, 1, 1.0f, false);
+		frames++;
+	}
+	CHECK(frames == (int) (1.0f / CLIENT_EXTRAP_DECAY));	// the picture ran 1/8 fast till level
+	CHECK(e.lead == 0.0f);
+
+	ClientExtrap_Played(&e, 2, 2.0f, false);
+	CHECK(!ClientExtrap_Played(&e, 0, 0.0f, true));			// a hold from behind: catch up, no guess
+	CHECK(e.lead == 0.0f);
+	CHECK(!ClientExtrap_Played(&e, 0, 0.0f, true));
+	CHECK(e.lead == 1.0f);
+
+	ClientExtrap_Played(&e, 1, 1.0f, false);
+	ClientExtrap_Played(&e, 1, 1.015f, false);				// a host frame a little long or short
+	ClientExtrap_Played(&e, 1, 0.985f, false);				// leaves no lead behind
+	for (int i = 0; i < 10; i++)
+		ClientExtrap_Played(&e, 1, 1.0f, false);
 	CHECK(e.lead == 0.0f);
 }
 
@@ -59,7 +92,7 @@ static void TestLeadDecaysWithoutCatchUp(void)
 	CHECK(frames == (int) (1.0f / CLIENT_EXTRAP_DECAY));
 }
 
-// Off, it never runs ahead and every hold is a visible freeze: the reserve sees #56's holds.
+// A long host frame (after the host stalled) pays back the ticks it covers.
 static void TestLongStepPaysLeadBack(void)
 {
 	ClientExtrapolation e;
@@ -70,17 +103,20 @@ static void TestLongStepPaysLeadBack(void)
 	CHECK(e.lead == 4.0f);
 	ClientExtrap_Played(&e, 1, 2.5f, false);		// one host frame covering 2.5 ticks
 	CHECK(e.lead == 4.0f + 1.0f - 2.5f - CLIENT_EXTRAP_DECAY);
-	ClientExtrap_Played(&e, 1, 6.0f, false);		// one covering the whole stall: the picture is behind
-	CHECK(e.lead == 0.0f);							// and stays put; it never runs backwards
+	ClientExtrap_Played(&e, 1, 6.0f, false);		// one covering the whole stall: the picture falls behind,
+	CHECK(e.lead == -(float) CLIENT_EXTRAP_BEHIND_FRAMES);	// as far as it can draw, and jumps the rest
 }
 
 
+// Off, it never runs ahead or behind and every hold is a visible freeze: the reserve sees #56's holds.
 static void TestDisabledIsEveryHold(void)
 {
 	ClientExtrapolation e;
 	ClientExtrap_Reset(&e, false);
 	ClientExtrap_Played(&e, 1, 1.0f, false);
 	CHECK(ClientExtrap_Played(&e, 0, 0.0f, true));
+	CHECK(e.lead == 0.0f);
+	ClientExtrap_Played(&e, 3, 3.0f, false);
 	CHECK(e.lead == 0.0f);
 }
 
@@ -119,6 +155,7 @@ int main(void)
 	TestCatchUpPaysLeadBack();
 	TestLeadDecaysWithoutCatchUp();
 	TestLongStepPaysLeadBack();
+	TestBurstDrawsBehind();
 	TestDisabledIsEveryHold();
 	TestReserveAnswersVisibleFreeze();
 	puts("Client extrapolation tests passed");

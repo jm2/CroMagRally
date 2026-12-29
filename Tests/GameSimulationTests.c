@@ -126,10 +126,10 @@ static void TestHiddenHoldKeepsNoFrame(void)
 	CHECK(AdvanceClientSimulation(false));		// the first host frame starts the race
 	CHECK(!AdvanceClientSimulation(false));		// a hold the picture runs through
 	CHECK(GetClientExtrapolationLead() == 1.0f);
-	available = 3;								// two arrive (6 ticks): both applied, the lead paid back
-	CHECK(AdvanceClientSimulation(false));
-	CHECK(packet == 3 && GetClientExtrapolationLead() == 0.0f);
-	for (int i = 0; i <= CLIENT_EXTRAP_MAX_FRAMES; i++)	// a hold that outlasts the extrapolation
+	available = 3;								// two arrive (6 ticks): both applied, the lead paid back,
+	CHECK(AdvanceClientSimulation(false));		// and the picture a tick behind
+	CHECK(packet == 3 && GetClientExtrapolationLead() == -(float) CLIENT_EXTRAP_BEHIND_FRAMES);
+	for (int i = 0; i <= CLIENT_EXTRAP_BEHIND_FRAMES + CLIENT_EXTRAP_MAX_FRAMES; i++)	// a hold that outlasts it
 		CHECK(!AdvanceClientSimulation(false));
 	CHECK(GetClientExtrapolationLead() == (float) CLIENT_EXTRAP_MAX_FRAMES);
 	available = 6;								// three arrive: two applied (3 ticks), one kept in hand

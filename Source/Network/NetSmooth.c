@@ -81,7 +81,7 @@ void NetSmooth_BeginDraw(void)
 	gCameraSaved = false;
 
 	const float lead = GetClientExtrapolationLead();
-	if (lead <= 0.0f || !gIsNetworkClient || !gNetGameInProgress)
+	if (lead == 0.0f || !gIsNetworkClient || !gNetGameInProgress)
 		return;
 
 	for (int i = 0; i < gNumTotalPlayers && i < MAX_PLAYERS; i++)
@@ -92,6 +92,7 @@ void NetSmooth_BeginDraw(void)
 			continue;
 
 				/* THE LAST STEP'S VELOCITY AND TURN RATE, PER TICK, RUN ON FOR `lead` TICKS */
+				/* (BACK ALONG IT WHEN THE PICTURE IS BEHIND)							*/
 
 		const float per = 1.0f / h->ticks;
 		const OGLVector3D step = { (h->pos[1].x - h->pos[0].x) * per, (h->pos[1].y - h->pos[0].y) * per,
