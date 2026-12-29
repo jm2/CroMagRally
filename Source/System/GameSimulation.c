@@ -1,7 +1,7 @@
 #include "game.h"
+#include "netlab.h"
 #include "network.h"
 #include "miscscreens.h"
-#include "netlab.h"
 
 Boolean IsGameSimulationComplete(void)
 {
