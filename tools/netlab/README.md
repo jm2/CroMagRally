@@ -121,7 +121,7 @@ A client freezes when host frames land just after it looks for one. Where that f
 
 `paired.py` takes it out. For each scenario and rep it draws each peer's vblank offset and race-start offset once, from a seeded RNG, and races every build ("arm") with those offsets, in shuffled order. A pair of races then differs only in its code and in what the draws can't hold still, and the statistics resample pairs.
 
-What they can't hold still: a peer that finishes loading a 60 Hz frame later than in its pair starts its race a frame later (race starts keep to a 60 Hz grid), and on a display that isn't a multiple of 60 Hz that frame lands at another point of the display's refresh: 2.8 ms off on 144 Hz. Long simulation frames early in a race move the host's phase in the same way. So identical builds in the same draw can settle a little apart (the host by a median 1.2 ms in [the December report](reports/2026-12-netplay.md)). That noise is in each pair's difference, and the resampling carries it into the CIs, but it isn't the code's doing.
+What they can't hold still: a peer that finishes loading a 60 Hz frame later than in its pair starts its race a frame later (race starts keep to a 60 Hz grid), and on a display that isn't a multiple of 60 Hz that frame lands at another point of the display's refresh: 2.8 ms off on 144 Hz. Long simulation frames early in a race move the host's phase in the same way. So identical builds in the same draw can settle a little apart (the host by a median 1.3 ms in [the December report](reports/2026-12-netplay.md)). That noise is in each pair's difference, and the resampling carries it into the CIs, but it isn't the code's doing.
 
 Run a series and compare its arms:
 

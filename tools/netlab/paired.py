@@ -254,9 +254,9 @@ def cmd_stats(a):
 def host_phase(run):
     """Where in its frame the host decides player 1's input: the decision's time after the race
     start, modulo a 60 Hz frame, at the start, after 5 s (frames 290-310), and settled (from
-    frame 300 on). The frame is a cycle: later phases are measured as signed offsets from the
-    start, within half a frame either way. None for a host that isn't on a 60 Hz tick or ran
-    under 400 frames."""
+    frame 300 on). The frame is a cycle: each window's phase is its circular median, and the
+    move is a signed offset within half a frame either way. None for a host that isn't on a
+    60 Hz tick or ran under 400 frames."""
     lines = (run / "host.trace").read_text().splitlines()
     s = max(i for i, l in enumerate(lines) if l.startswith("R "))
     head = lines[s].split()
@@ -267,10 +267,22 @@ def host_phase(run):
     if len(ph) < 400:
         return None
     frame = period / 1e6
-    start = statistics.median(ph[:3])
-    off = lambda xs: [(x - start + frame / 2) % frame - frame / 2 for x in xs]   # signed, within half a frame
-    return dict(start=start, settled=(start + statistics.median(off(ph[300:]))) % frame,
-                moved=statistics.median(off(ph[290:310])))
+    start = circular_median(ph[:3], frame)
+    return dict(start=start, settled=circular_median(ph[300:], frame),
+                moved=signed_phase(circular_median(ph[290:310], frame) - start, frame))
+
+
+def signed_phase(d, frame):
+    """A phase difference on a cycle of length frame, within half a frame either way."""
+    return (d + frame / 2) % frame - frame / 2
+
+
+def circular_median(xs, frame):
+    """The median of phases on a cycle of length frame. Offsets are taken from the samples'
+    circular mean, so a window that straddles the frame boundary isn't split across it."""
+    a = [2 * math.pi * x / frame for x in xs]
+    centre = math.atan2(sum(map(math.sin, a)), sum(map(math.cos, a))) * frame / (2 * math.pi)
+    return (centre + statistics.median([signed_phase(x - centre, frame) for x in xs])) % frame
 
 
 def sign_test(wins, losses):

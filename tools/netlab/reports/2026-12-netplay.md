@@ -96,11 +96,11 @@ Against master, paired by timing, 95% CIs from resampling races within each scen
 #54 changes only the host's input-depth bookkeeping, and clients see the depth only as telemetry. Its effect on them goes through the host's frame timing.
 
 - **The underlying race:** a client freezes when host frames land just after its look, and where that falls is set at the race start. On master, half of the 160 wired client-races froze not at all. 14 froze for over a second, up to 3.6 s, and runs at 500 ms or more held 79% of the freeze time.
-- **Pairing fixes the peers' timing but not the host's settled phase:** master and `fix` run identical host code, yet settle a median 1.2 ms apart in the same draw. Clients that finish loading a few frames late, and long simulation frames, move the host's phase early in the race.
+- **Pairing fixes the peers' timing but not the host's settled phase:** master and `fix` run identical host code, yet settle a median 1.3 ms apart in the same draw. Clients that finish loading a few frames late, and long simulation frames, move the host's phase early in the race.
 - **#54's bias** (`paired.py phase`, with pairs whose moves differ by under 0.25 ms counted as ties):
-  - #54's host phase moves later in the first 5 s more often than master's: 44 pairs against 24, sign test p = 0.021;
+  - #54's host phase moves later in the first 5 s more often than master's: 43 pairs against 25, sign test p = 0.038;
   - and more often than `fix`'s: 42 against 22, p = 0.017;
-  - master against `fix`: 30 against 36, p = 0.54.
+  - master against `fix`: 31 against 35, p = 0.71.
 - **Path not found:** I couldn't pin how #54 causes this. Grace waits in the first 5 s (about 27 sleeps per race), late frame starts and frame work are the same in all three builds.
 - **Where the excess sits:** mostly in two `mixed-lan` races. In both, the 144 Hz host's phase landed so the 165 Hz client, which looks 12 or 18 ms apart, missed about 400 host frames.
 
@@ -130,4 +130,4 @@ python3 tools/netlab/clientreplay.py out/2026-12 --arms base,54 --pair 54/base -
 - **Sample size:** 10 reps; bad WiFi and VPN have 20 client-runs per arm.
 - **Interruptions:** a container restart interrupted rep 2, which was re-run whole. A driver bug skipped one race in rep 1; it was fixed, and the race run.
 - **A correction:** the replay-window intervals first posted on #54 and #56 resampled client-runs, not races. Clients in one race share its timing, so those intervals were slightly narrow: LAN ×1.47 [1.07, 2.06] is [1.01, 2.11] resampling races, and ×0.93 [0.84, 1.03] is [0.81, 1.07]. No verdict changes.
-- **A second correction (2026-12-29):** the client replay counted every held frame as 16.7 ms. A held frame now counts the time since the frame before it, as `netlab.py` does, since frames on a display above 60 Hz are shorter. The phase analysis also measured offsets linearly, so a run whose phase crossed the frame boundary read as a 16 ms move; offsets now wrap. The figures above are recomputed. #54 alone on LAN goes from ×1.47 [1.01, 2.11] to ×1.46 [1.01, 2.08], and on top of the reserve from ×0.93 [0.81, 1.07] to ×0.92 [0.81, 1.06]. #54's phase bias now reads p = 0.021 and 0.017, where it read 0.038 and 0.004. No verdict changes.
+- **A second correction (2026-12-29):** the client replay counted every held frame as 16.7 ms. A held frame now counts the time since the frame before it, as `netlab.py` does, since frames on a display above 60 Hz are shorter. The phase analysis also took linear medians, so a run whose phase crossed the frame boundary read as a 16 ms move; each window's phase is now a circular median. The figures above are recomputed. #54 alone on LAN goes from ×1.47 [1.01, 2.11] to ×1.46 [1.01, 2.08], and on top of the reserve from ×0.93 [0.81, 1.07] to ×0.92 [0.81, 1.06]. #54's phase bias against master still reads p = 0.038, and against `fix` p = 0.017, where it read 0.004. No verdict changes.
