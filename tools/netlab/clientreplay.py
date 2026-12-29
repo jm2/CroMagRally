@@ -95,31 +95,33 @@ def play(arr, rule):
     return steps_out
 
 
-def summarize(steps):
-    """Freezes between the first and the last applied frame."""
+def summarize(steps, times):
+    """Freezes between the first and the last applied frame. A held frame counts the time since
+    the frame before it, as netlab.py's hold_ms does: frames on a display that isn't 60 Hz
+    don't each last 16.7 ms."""
     first = next(i for i, s in enumerate(steps) if s > 0)
     last = max(i for i, s in enumerate(steps) if s > 0)
-    holds = sum(1 for i in range(first, last + 1) if steps[i] == 0)
-    episodes = sum(1 for i in range(first, last + 1) if steps[i] == 0 and steps[i - 1] > 0)
-    return {"holds": holds, "episodes": episodes, "hold_ms": holds * FRAME_MS}
+    held = [i for i in range(first, last + 1) if steps[i] == 0]
+    episodes = sum(1 for i in held if steps[i - 1] > 0)
+    return {"holds": len(held), "episodes": episodes, "hold_ms": sum(times[i] - times[i - 1] for i in held) / 1e6}
 
 
 def replay_trace(trace):
     fr = frames(trace)
     if not any(f[1] for f in fr):
         return None
-    rec = [f[1] for f in fr]
-    row = {"recorded": summarize(rec)}
+    rec, when = [f[1] for f in fr], [f[0] for f in fr]
+    row = {"recorded": summarize(rec, when)}
     for bound in ("lo", "hi"):
         arr = arrivals(fr, bound)
         m, f = play(arr, "play-all"), play(arr, "reserve")
-        row[f"play_all_{bound}"] = dict(summarize(m), mismatch=sum(1 for x, y in zip(m, rec) if x != y))
+        row[f"play_all_{bound}"] = dict(summarize(m, when), mismatch=sum(1 for x, y in zip(m, rec) if x != y))
         behind, cm, cf = [], 0, 0
         for x, y in zip(m, f):
             cm, cf = cm + x, cf + y
             behind.append(cm - cf)
         b = behind[next(i for i, s in enumerate(m) if s > 0):]
-        row[f"reserve_{bound}"] = dict(summarize(f), behind_mean_ms=sum(b) / len(b) * FRAME_MS,
+        row[f"reserve_{bound}"] = dict(summarize(f, when), behind_mean_ms=sum(b) / len(b) * FRAME_MS,
                                        behind_max_frames=max(b), frames_behind_share=sum(1 for x in b if x) / len(b))
     return row
 
@@ -142,9 +144,10 @@ def main():
             if p["name"] == "host" or "hold_ms" not in p or not (run / f"{p['name']}.trace").exists():
                 continue
             if arm in predicted:
-                steps = [f[1] for f in frames(run / f"{p['name']}.trace")]
+                timed = frames(run / f"{p['name']}.trace")
+                steps = [f[1] for f in timed]
                 if any(steps):
-                    measured[(arm, r["scenario"], rep, p["name"])] = (p["link"], summarize(steps)["hold_ms"])
+                    measured[(arm, r["scenario"], rep, p["name"])] = (p["link"], summarize(steps, [f[0] for f in timed])["hold_ms"])
                 if arm not in arms:
                     continue
             row = replay_trace(run / f"{p['name']}.trace")
@@ -154,6 +157,10 @@ def main():
                 rows.append(row)
     if a.out:
         Path(a.out).write_text(json.dumps(rows))
+    if not rows:
+        print(f"no client recordings to replay: no 60 Hz race of the arms {arms} in {a.root} has a client trace "
+              f"with an applied frame", file=sys.stderr)
+        return 1
     bad = [(x["rep"], x["arm"], x["scenario"], x["client"]) for x in rows if x["play_all_lo"]["mismatch"]]
     print(f"{len(rows)} client-runs; play-all replayed reproduces the recording frame for frame in "
           f"{len(rows) - len(bad)}" + (f"; mismatches: {bad[:8]}" if bad else ""))

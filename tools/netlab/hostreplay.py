@@ -259,6 +259,10 @@ def cmd_check(root, logic):
                 if bad and recorded:
                     print(f"  MISMATCH {rep} {arm} {result['scenario']} player {p}: {len(bad)} of "
                           f"{len(dec)} decisions, first {bad[0]}")
+    if not totals[True][0]:
+        print(f"nothing checked: no 60 Hz race of the arms {sorted(logic)} in {root} has a host trace with "
+              f"input decisions", file=sys.stderr)
+        return 1
     for recorded in (True, False):
         n, bad = totals[recorded]
         print(f"{'recorded' if recorded else 'modelled'} baseline recomputes: {n - bad} of {n} "
@@ -353,7 +357,7 @@ def synth_arrivals(pattern, seed, seconds, d_init):
             lo, hi = pattern["stall_range_ms"]
             stalls.append((t, t + rng.uniform(lo, hi) / 1000))
             t += rng.expovariate(pattern["stall_rate"])
-    sends = [0.0] * d_init + [k * F / (1 + drift) for k in range(int(seconds / F))]
+    sends = [0.0] * d_init + [k * F / (1 + drift) for k in range(int(seconds / F * (1 + drift)))]  # to `seconds`, on any clock
     out, last, si = [], 0.0, 0
     for s in sends:
         a = s + base + abs(rng.gauss(0, sigma))

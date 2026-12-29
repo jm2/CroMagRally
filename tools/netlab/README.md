@@ -119,7 +119,11 @@ Everything else is the same. This is the mode for CI.
 
 A client freezes when host frames land just after it looks for one. Where that falls is set by when each peer's display and race loop happened to start, and it barely moves during a race. So two runs of the same build can differ by seconds of freezing, and a comparison of unpaired runs mostly measures that lottery.
 
-`paired.py` takes it out. For each scenario and rep it draws each peer's vblank offset and race-start offset once, from a seeded RNG, and races every build ("arm") with those offsets, in shuffled order. A pair of races then differs only in its code, and the statistics resample pairs:
+`paired.py` takes it out. For each scenario and rep it draws each peer's vblank offset and race-start offset once, from a seeded RNG, and races every build ("arm") with those offsets, in shuffled order. A pair of races then differs only in its code and in what the draws can't hold still, and the statistics resample pairs.
+
+What they can't hold still: a peer that finishes loading a 60 Hz frame later than in its pair starts its race a frame later (race starts keep to a 60 Hz grid), and on a display that isn't a multiple of 60 Hz that frame lands at another point of the display's refresh: 2.8 ms off on 144 Hz. Long simulation frames early in a race move the host's phase in the same way. So identical builds in the same draw can settle a little apart (the host by a median 1.2 ms in [the December report](reports/2026-12-netplay.md)). That noise is in each pair's difference, and the resampling carries it into the CIs, but it isn't the code's doing.
+
+Run a series and compare its arms:
 
 ```sh
 python3 tools/netlab/paired.py run out/series --reps 10 --seed 2027 \
@@ -151,7 +155,9 @@ The scripts use only Python's standard library. [`reports/2026-12-netplay.md`](r
 
 Until driven cars, no car moved in a lab race. With `CMR_NETLAB_NORENDER` the race draw is skipped, and with it the infobar's start-light countdown, so the light never went green; nobody was at the controls either. That covers every run before then, including the [December report](reports/2026-12-netplay.md).
 
-Network timing barely depends on it. #56's reserve, re-run with cars driven on the December series' exact timings (seed 2027, 5 reps), held as often as it had parked: ×1.01 (95% CI 0.99–1.04) on WiFi, ×1.00 on bad WiFi and VPN. CPU load does: `weak-host` held 26% more (564 vs 446 ms per client-race), which made LAN ×1.23 (1.12–1.38) overall. So the December lab's absolute numbers for CPU-bound scenarios are optimistic.
+Network timing barely depends on it. #56's reserve, re-run with cars driven on the December series' exact timings (seed 2027, 5 reps), held as often as it had parked: ×1.01 (95% CI 0.99–1.04) on WiFi, ×1.00 on bad WiFi and VPN. CPU-bound scenarios moved more: `weak-host` held 26% more (564 vs 446 ms per client-race), which made LAN ×1.23 (1.12–1.38) overall. So the December lab's absolute numbers for CPU-bound scenarios are optimistic.
+
+A comparison across series, like this one, also carries whatever else changed between them. A later series on the same timings, with this test bed's build, saw the weak host's frame p99 rise from 21 to 31 ms over this one. Its start lights went green a few frames apart, so these were different races, and the machine is shared. Neither trace volume nor the driving explains it. Only pairs within one series measure code; across series, trust the network-bound links and not the CPU-bound scenarios.
 
 ## Rootless Podman
 

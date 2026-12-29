@@ -253,7 +253,7 @@ static PendingEventSlot sHostPendingEvents[NET_MAX_PENDING_EVENTS];
 typedef struct { uint32_t effectiveFrame; uint8_t type; int8_t playerNum; uint16_t pad; Boolean applied; Boolean valid; } FrameEventEntry;
 static FrameEventEntry sFrameEventTable[NET_MAX_PENDING_EVENTS];
 
-static uint32_t sCPUPOWUses;				// kEvCpuThrow events applied this game (smoke runs compare peers)
+static uint32_t sCPUPOWUses;				// kEvCpuThrow events applied this game (smoke runs compare peers; see ApplyCPUPOW)
 
 // Connection-liveness badge (host: per-player slot; client: gNetBadge[0] = host link).
 static Boolean		gNetBadge[MAX_PLAYERS];
@@ -490,7 +490,13 @@ static void ApplyCPUPOW(int playerNum, uint16_t pad, uint32_t frame)
 	gPlayerInfo[playerNum].net.cpuPOWType = powType;
 	gPlayerInfo[playerNum].net.cpuPOWBackward = backward;
 	gPlayerInfo[playerNum].net.cpuPOWFrame = frame;
-	sCPUPOWUses++;
+
+	// A smoke race compares this count across peers once each has simulated smokeTestFrames frames.
+	// A client catching up steps several frames in one display frame, so it can be a frame or two
+	// past that when it reports: count only uses applied before it. Every peer applies an event at
+	// the same simulated frame, so the counts agree however the frames were batched.
+	if (!gCommandLine.smokeTestFrames || gSimulationFrame < (uint32_t) gCommandLine.smokeTestFrames)
+		sCPUPOWUses++;
 }
 
 int Net_GetNumHumansInGame(void)

@@ -19,8 +19,8 @@ Every arm carried the same trace hooks, which are now in this test bed: the timi
 
 | | Verdict |
 |---|---|
-| #54 alone | **Fails** the wired LAN criterion: client freezes ×1.50 (95% CI 1.00–2.20) end to end, ×1.47 (1.01–2.11) in the replay's window. VPN inconclusive. WiFi and bad WiFi pass, and so do its host-side goals. |
-| #54 on top of the reserve | **Passes**: ×0.93 (0.81–1.07) on LAN, ×0.99–1.01 on the other links, against master with the reserve. |
+| #54 alone | **Fails** the wired LAN criterion: client freezes ×1.50 (95% CI 1.00–2.20) end to end, ×1.46 (1.01–2.08) in the replay's window. VPN inconclusive. WiFi and bad WiFi pass. On the host, pooled input delay and its tails improve, but the wired-client part of criterion 2 isn't met to the letter: a few wired client-runs moved 1–2 ms either way (see the note under the criteria). |
+| #54 on top of the reserve | **Passes**: ×0.92 (0.81–1.06) on LAN, ×0.99–1.01 on the other links, against master with the reserve. |
 | The reserve (`fix`) | **Passes** every criterion: freezes ×0.10 on LAN, ×0.21 WiFi, ×0.51 bad WiFi, ×0.42 VPN. It costs 3.5 ms of lag on LAN and 26–29 ms on jittery links. |
 | #53 | **Passes** its criteria. It has the fewest freezes, at +10 ms of lag on LAN, +31 WiFi, +50 bad WiFi and +38 VPN. |
 
@@ -87,24 +87,24 @@ Against master, paired by timing, 95% CIs from resampling races within each scen
 **Client playout** (`clientreplay.py`):
 - **Check:** play-all, replayed on all 580 master and #54 client recordings, reproduces them frame for frame.
 - **The reserve on the same arrivals:** freezes ×0.18 on LAN and about ×0.21 on WiFi. No client-run froze more, and none fell more than 2 frames behind. Its mean added lag was 3 ms on LAN and about 21–26 ms on the jittery links.
-- **#54 against master, in the replay's window:** LAN ×1.47 [1.01, 2.11], WiFi ×0.97 [0.82, 1.15], bad WiFi ×1.06 [0.99, 1.15], VPN ×1.19 [0.92, 1.54].
-- **The same pair with the reserve on both:** LAN ×0.93 [0.81, 1.07], WiFi ×0.99 [0.97, 1.00], bad WiFi ×1.01 [1.00, 1.03], VPN ×1.01 [0.99, 1.02].
-- **The `fix` arm's real races against the replay's prediction from the paired master race:** LAN 50.9 against 51.2 ms per race, WiFi 572 against 574, bad WiFi 4444 against 4402, VPN 918 against 919.
+- **#54 against master, in the replay's window:** LAN ×1.46 [1.01, 2.08], WiFi ×0.97 [0.82, 1.15], bad WiFi ×1.06 [0.99, 1.15], VPN ×1.19 [0.92, 1.54].
+- **The same pair with the reserve on both:** LAN ×0.92 [0.81, 1.06], WiFi ×0.99 [0.98, 1.00], bad WiFi ×1.01 [1.00, 1.03], VPN ×1.01 [0.99, 1.02].
+- **The `fix` arm's real races against the replay's prediction from the paired master race:** LAN 51.7 against 51.5 ms per race, WiFi 571 against 574, bad WiFi 4440 against 4395, VPN 918 against 919.
 
 ## Why #54 freezes LAN clients more
 
 #54 changes only the host's input-depth bookkeeping, and clients see the depth only as telemetry. Its effect on them goes through the host's frame timing.
 
 - **The underlying race:** a client freezes when host frames land just after its look, and where that falls is set at the race start. On master, half of the 160 wired client-races froze not at all. 14 froze for over a second, up to 3.6 s, and runs at 500 ms or more held 79% of the freeze time.
-- **Pairing fixes the peers' timing but not the host's settled phase:** master and `fix` run identical host code, yet settle a median 1.1 ms apart in the same draw. Clients that finish loading a few frames late, and long simulation frames, move the host's phase early in the race.
+- **Pairing fixes the peers' timing but not the host's settled phase:** master and `fix` run identical host code, yet settle a median 1.2 ms apart in the same draw. Clients that finish loading a few frames late, and long simulation frames, move the host's phase early in the race.
 - **#54's bias** (`paired.py phase`, with pairs whose moves differ by under 0.25 ms counted as ties):
-  - #54's host phase moves later in the first 5 s more often than master's: 43 pairs against 25, sign test p = 0.038;
-  - and more often than `fix`'s: 44 against 20, p = 0.004;
-  - master against `fix`: 33 against 33.
+  - #54's host phase moves later in the first 5 s more often than master's: 44 pairs against 24, sign test p = 0.021;
+  - and more often than `fix`'s: 42 against 22, p = 0.017;
+  - master against `fix`: 30 against 36, p = 0.54.
 - **Path not found:** I couldn't pin how #54 causes this. Grace waits in the first 5 s (about 27 sleeps per race), late frame starts and frame work are the same in all three builds.
 - **Where the excess sits:** mostly in two `mixed-lan` races. In both, the 144 Hz host's phase landed so the 165 Hz client, which looks 12 or 18 ms apart, missed about 400 host frames.
 
-With the reserve, the sensitivity is gone (×0.93 above).
+With the reserve, the sensitivity is gone (×0.92 above).
 
 ## Reproducing
 
@@ -126,7 +126,8 @@ python3 tools/netlab/clientreplay.py out/2026-12 --arms base,54 --pair 54/base -
 ## Caveats
 
 - **Lab only:** Podman, emulated vsync, and synthetic links on one 4-CPU machine.
-- **Parked cars:** no car moved in these races. The lab skipped the race draw, and with it the start-light countdown that releases the cars (fixed since: see the README's [caveat](../README.md#parked-cars-before-2026-12-29)). Re-run with cars driven on these timings, `fix` held as often on WiFi, bad WiFi and VPN (×1.00–1.01), and 26% more in `weak-host`, whose host now carried a real race's load. The comparisons between arms are of network timing, which barely depends on it; the absolute numbers for CPU-bound scenarios are optimistic.
+- **Parked cars:** no car moved in these races. The lab skipped the race draw, and with it the start-light countdown that releases the cars (fixed since: see the README's [caveat](../README.md#parked-cars-before-2026-12-29)). Re-run with cars driven on these timings, `fix` held as often on WiFi, bad WiFi and VPN (×1.00–1.01), and 26% more in `weak-host`, which is CPU-bound and is what drifts most between series (the README says how much). The comparisons between arms are of network timing, which barely depends on it; the absolute numbers for CPU-bound scenarios are optimistic.
 - **Sample size:** 10 reps; bad WiFi and VPN have 20 client-runs per arm.
 - **Interruptions:** a container restart interrupted rep 2, which was re-run whole. A driver bug skipped one race in rep 1; it was fixed, and the race run.
 - **A correction:** the replay-window intervals first posted on #54 and #56 resampled client-runs, not races. Clients in one race share its timing, so those intervals were slightly narrow: LAN ×1.47 [1.07, 2.06] is [1.01, 2.11] resampling races, and ×0.93 [0.84, 1.03] is [0.81, 1.07]. No verdict changes.
+- **A second correction (2026-12-29):** the client replay counted every held frame as 16.7 ms. A held frame now counts the time since the frame before it, as `netlab.py` does, since frames on a display above 60 Hz are shorter. The phase analysis also measured offsets linearly, so a run whose phase crossed the frame boundary read as a 16 ms move; offsets now wrap. The figures above are recomputed. #54 alone on LAN goes from ×1.47 [1.01, 2.11] to ×1.46 [1.01, 2.08], and on top of the reserve from ×0.93 [0.81, 1.07] to ×0.92 [0.81, 1.06]. #54's phase bias now reads p = 0.021 and 0.017, where it read 0.038 and 0.004. No verdict changes.

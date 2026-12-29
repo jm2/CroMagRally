@@ -83,8 +83,13 @@ def plan(scenarios, arms, reps, seed, fixed=None):
     return out
 
 
-def done(dest, scenario):
-    return any(json.loads(r.read_text()).get("scenario") == scenario for r in dest.glob("*/result.json"))
+def stored(dest, scenario):
+    """The stored result of this scenario's race in dest, or None if it hasn't run."""
+    for r in dest.glob("*/result.json"):
+        result = json.loads(r.read_text())
+        if result.get("scenario") == scenario:
+            return result
+    return None
 
 
 def cmd_run(a):
@@ -103,7 +108,11 @@ def cmd_run(a):
         log.write(f"PLAN {len(races)} races, seed {a.seed}, arms {','.join(names)}, {time.strftime('%H:%M:%S')}\n")
         for k, (rep, scen, arm, timing) in enumerate(races, 1):
             dest = out / f"rep{rep}" / arm["name"]
-            if done(dest, scen):
+            before = stored(dest, scen)
+            if before is not None:                         # ran in an earlier invocation: keep its verdict
+                if not before.get("pass"):
+                    failed += 1
+                    log.write(f"{k}/{len(races)} rep{rep} {arm['name']} {scen} FAIL (stored)\n")
                 continue
             while (out / "PAUSE").exists():
                 time.sleep(5)
@@ -192,6 +201,16 @@ def diff_stat(xa, xb):
     return statistics.mean(xa) - statistics.mean(xb)
 
 
+def mean_or_na(values, digits=1):
+    v = [x for x in values if x is not None]
+    return f"{statistics.mean(v):.{digits}f}" if v else "n/a"
+
+
+def ci_or_na(b, digits):
+    """A paired difference and its CI, or n/a where no pair had the value."""
+    return f"{b[0]:+.{digits}f} [{b[1]:+.{digits}f}, {b[2]:+.{digits}f}]" if b else "n/a"
+
+
 def cmd_stats(a):
     clients, races = collect(a.out)
     arms = sorted({x["arm"] for x in races})
@@ -205,8 +224,7 @@ def cmd_stats(a):
             if s:
                 print(f"  {link:8} {arm:12} n={len(s):3}  freeze {statistics.mean(x['hold'] for x in s):7.1f} "
                       f"[{statistics.mean(x['episodes'] for x in s):5.1f}]  judder "
-                      f"{statistics.mean(x['judder'] for x in s):5.2f}  lag "
-                      f"{statistics.mean(x['lag'] for x in s if x['lag'] is not None):6.1f}")
+                      f"{mean_or_na((x['judder'] for x in s), 2):>5}  lag {mean_or_na(x['lag'] for x in s):>6}")
     for pair in a.pairs:
         x, _, y = pair.partition("/")
         print(f"\n{x} vs {y}, paired by timing (scenario, rep), 95% CI")
@@ -218,8 +236,7 @@ def cmd_stats(a):
             j = paired_boot(clients, x, y, "judder", link, diff_stat)
             g = paired_boot(clients, x, y, "lag", link, diff_stat)
             print(f"  {link:8} freeze x{r[0]:.2f} [{r[1]:.2f}, {r[2]:.2f}] ({r[3]} pairs)  freezes/race "
-                  f"{e[0]:+.1f} [{e[1]:+.1f}, {e[2]:+.1f}]  judder {j[0]:+.2f} [{j[1]:+.2f}, {j[2]:+.2f}] ms  "
-                  f"lag {g[0]:+.1f} [{g[1]:+.1f}, {g[2]:+.1f}] ms")
+                  f"{e[0]:+.1f} [{e[1]:+.1f}, {e[2]:+.1f}]  judder {ci_or_na(j, 2)} ms  lag {ci_or_na(g, 1)} ms")
         ticks = {r["tick_hz"] for r in races if r["arm"] in (x, y)}
         if len(ticks) > 1:
             print(f"  host     not compared: the arms' sim ticks differ ({', '.join(map(str, sorted(ticks)))} Hz)")
@@ -237,7 +254,9 @@ def cmd_stats(a):
 def host_phase(run):
     """Where in its frame the host decides player 1's input: the decision's time after the race
     start, modulo a 60 Hz frame, at the start, after 5 s (frames 290-310), and settled (from
-    frame 300 on). None for a host that isn't on a 60 Hz tick or ran under 400 frames."""
+    frame 300 on). The frame is a cycle: later phases are measured as signed offsets from the
+    start, within half a frame either way. None for a host that isn't on a 60 Hz tick or ran
+    under 400 frames."""
     lines = (run / "host.trace").read_text().splitlines()
     s = max(i for i, l in enumerate(lines) if l.startswith("R "))
     head = lines[s].split()
@@ -247,8 +266,11 @@ def host_phase(run):
     ph = [((int(l.split()[1]) - t0) % period) / 1e6 for l in lines[s:] if l.startswith("D ") and l.split()[2] == "1"]
     if len(ph) < 400:
         return None
+    frame = period / 1e6
     start = statistics.median(ph[:3])
-    return dict(start=start, settled=statistics.median(ph[300:]), moved=statistics.median(ph[290:310]) - start)
+    off = lambda xs: [(x - start + frame / 2) % frame - frame / 2 for x in xs]   # signed, within half a frame
+    return dict(start=start, settled=(start + statistics.median(off(ph[300:]))) % frame,
+                moved=statistics.median(off(ph[290:310])))
 
 
 def sign_test(wins, losses):
@@ -261,7 +283,11 @@ def cmd_phase(a):
     rows = {}
     for run, rep, arm, r in runs(a.out):
         if (run / "host.trace").exists():
-            p = host_phase(run)
+            try:
+                p = host_phase(run)
+            except (OSError, ValueError, IndexError) as e:
+                print(f"  skipped {run}: unreadable host trace ({e})", file=sys.stderr)
+                continue
             if p:
                 rows[(r["scenario"], rep, arm)] = p
     arms = sorted({k[2] for k in rows})
