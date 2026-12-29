@@ -796,7 +796,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 	endif()
 	add_test(NAME validation COMMAND CroMagRallyValidationTests)
 	add_executable(CroMagRallyGameSimulationTests Tests/GameSimulationTests.c Source/System/GameSimulation.c
-		Source/Network/ClientReserve.c)
+		Source/Network/ClientReserve.c Source/Network/ClientExtrapolate.c)
 	target_include_directories(CroMagRallyGameSimulationTests PRIVATE ${GAME_GENERATED_INCLUDE_DIR} ${GAME_SRCDIR}/Headers)
 	target_link_libraries(CroMagRallyGameSimulationTests PRIVATE Pomme SDL3::SDL3)
 	if(MSVC)
@@ -809,6 +809,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NO
 	add_test(NAME game_simulation COMMAND CroMagRallyGameSimulationTests)
 	cmr_add_gameplay_test(CroMagRallyFiniteGuardTests finite_guard Tests/FiniteGuardTests.c Source/System/FiniteGuard.c)
 	cmr_add_gameplay_test(CroMagRallyClientReserveTests client_reserve Tests/ClientReserveTests.c Source/Network/ClientReserve.c)
+	cmr_add_gameplay_test(CroMagRallyClientExtrapolateTests client_extrapolate Tests/ClientExtrapolateTests.c
+		Source/Network/ClientExtrapolate.c Source/Network/ClientReserve.c)
 	cmr_add_gameplay_test(CroMagRallyFenceCollisionTests fence_collision Tests/FenceCollisionTests.c Source/Terrain/Fences.c Source/3D/3DMath.c)
 	cmr_add_gameplay_test(CroMagRallyRendererTests renderer Tests/RendererTests.c Source/3D/OGL_RendererMath.c Source/3D/3DMath.c)
 	cmr_add_gameplay_test(CroMagRallyTouchControlsTests touch_controls Tests/TouchControlsTests.c Source/System/TouchControls.c)

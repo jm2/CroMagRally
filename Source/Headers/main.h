@@ -118,6 +118,7 @@ void MoveEverything(void);
 Boolean StepGameSimulation(Boolean showPauseScreen);
 Boolean AdvanceClientSimulation(Boolean showPauseScreen);
 void ResetClientPlayoutReserve(int framesPerSecond);
+float GetClientExtrapolationLead(void);
 Boolean IsGameSimulationComplete(void);
 void UpdateGameModeSpecifics(void);		// CMR7: shared by Main.c game loop and the client pause-menu lockstep
 void InitDefaultPrefs(void);

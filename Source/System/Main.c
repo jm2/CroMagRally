@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "net_smooth.h"
 #include "cpu_fill.h"
 #include "miscscreens.h"
 #include "network.h"
@@ -61,6 +62,7 @@ static void TallyTokens(void);
 Byte				gDebugMode = 0;				// 0 == none, 1 = fps, 2 = all
 Boolean				gIsInGame = false;
 
+Boolean				gClientExtrapolate = true;	// NetSmooth.c: cars run on through short client holds (CMR_EXTRAPOLATE=0 turns it off)
 int					gClientCatchUpMax = 3;		// CMR7 Stage 3: client bounded catch-up K_max per render frame (weakest-Android fallback 2)
 
 uint32_t				gAutoFadeStatusBits;
@@ -160,6 +162,10 @@ OSErr		iErr;
 	LoadScoreboardFile();
 
 	SetDefaultPhysics();								// set all physics to defaults
+
+	const char *extrapolate = SDL_getenv("CMR_EXTRAPOLATE");	// prototype A/B switch
+	if (extrapolate && extrapolate[0] == '0')
+		gClientExtrapolate = false;
 	
 	if (gCommandLine.hasSmokeSeed)
 		InitLocalRNGWithSeed(gCommandLine.smokeSeed);		// smoke: deterministic visual RNG
@@ -1127,6 +1133,7 @@ static void PlayArea(void)
 		for (int i = 0; i < dinit; i++)
 			ClientSend_ControlInfoToHost();
 		ResetClientPlayoutReserve(gTargetFPS);	// keep no host frames in hand until a freeze asks for them
+		NetSmooth_ResetRace();
 	}
 	else if (gIsNetworkHost)
 	{
@@ -1235,7 +1242,9 @@ static void PlayArea(void)
 		if (!terrainUpdatedThisFrame)
 			KeepTerrainAliveForRender();
 
+		NetSmooth_BeginDraw();							// a client hold: draw cars running on (net_smooth.h)
 		OGL_DrawScene(DrawTerrain);
+		NetSmooth_EndDraw();
 
 		if (gCommandLine.smokeTestFrames && UpdateSmokeTestFrame())
 			break;

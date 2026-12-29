@@ -56,6 +56,7 @@ extern Boolean					gDrawLensFlare;
 extern Boolean					gDrawingOverlayPane;
 extern Boolean					gGameOver;
 extern int						gClientCatchUpMax;		// CMR7 Stage 3: client bounded catch-up K_max per render frame
+extern Boolean					gClientExtrapolate;		// draw cars running on through short client holds (NetSmooth.c)
 extern Boolean					gSimulationPaused;		// prevents gameplay objects from being simulated
 extern Boolean					gHideInfobar;
 extern Boolean					gIsInGame;

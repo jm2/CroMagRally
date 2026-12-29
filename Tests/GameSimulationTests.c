@@ -1,5 +1,6 @@
 #include "game.h"
 #include "network.h"
+#include "client_extrapolate.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -10,6 +11,7 @@
 Boolean gGameOver, gTrackCompleted, gSimulationPaused;
 Boolean gIsNetworkClient, gNetGameInProgress;
 int gClientCatchUpMax;
+Boolean gClientExtrapolate;
 float gTrackCompletedCoolDownTimer, gFramesPerSecondFrac;
 uint32_t gSimulationFrame;
 static Boolean paused, leaveEvent, finishDuringStep;
@@ -30,6 +32,7 @@ HostConsumeResult Client_ConsumeHostPacketFromRing(void)
 }
 int Client_GetBufferedHostFrames(void) { return available - packet; }
 void KeepTerrainAliveForRender(void) { retained++; }
+void NetSmooth_RecordStep(void) {}
 
 void ApplyPendingFrameEvents(void) { events++; if (leaveEvent) gGameOver = true; }
 Boolean IsNetGamePaused(void) { return paused; }
@@ -112,6 +115,29 @@ static void TestReserveKeepsFrameQueued(void)
 	CHECK(packet == 4 && available - packet == 1);
 }
 
+// With the picture running on through holds, a hold it covers keeps no frame in hand; one that
+// outlasts the extrapolation does, and catch-up pays the lead back.
+static void TestHiddenHoldKeepsNoFrame(void)
+{
+	gClientExtrapolate = true;
+	Reset();
+	available = 1;
+	CHECK(AdvanceClientSimulation(false));		// the first host frame starts the race
+	CHECK(!AdvanceClientSimulation(false));		// a hold the picture runs through
+	CHECK(GetClientExtrapolationLead() == 1.0f);
+	available = 3;								// two arrive: both applied, the lead paid back
+	CHECK(AdvanceClientSimulation(false));
+	CHECK(packet == 3 && GetClientExtrapolationLead() == 0.0f);
+	for (int i = 0; i <= CLIENT_EXTRAP_MAX_FRAMES; i++)	// a hold that outlasts the extrapolation
+		CHECK(!AdvanceClientSimulation(false));
+	CHECK(GetClientExtrapolationLead() == (float) CLIENT_EXTRAP_MAX_FRAMES);
+	available = 6;								// three arrive: two applied, one kept in hand
+	CHECK(AdvanceClientSimulation(false));
+	CHECK(packet == 5 && available - packet == 1);
+	CHECK(GetClientExtrapolationLead() == (float) CLIENT_EXTRAP_MAX_FRAMES - 1.0f);
+	gClientExtrapolate = false;
+}
+
 int main(void)
 {
 	const int one[] = {1}, catchUp[] = {3}, holds[] = {0, 0, 3, 0, 1};
@@ -135,6 +161,7 @@ int main(void)
 	CHECK(gGameOver && moves == 0 && terrainUpdates == 0 && retained == 1);
 	CHECK(packet == 1);  // departure must also leave later packets queued
 	TestReserveKeepsFrameQueued();
+	TestHiddenHoldKeepsNoFrame();
 	puts("Simulation completion tests passed");
 	return 0;
 }

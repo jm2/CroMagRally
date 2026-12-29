@@ -2,6 +2,8 @@
 #include "network.h"
 #include "miscscreens.h"
 #include "client_reserve.h"
+#include "client_extrapolate.h"
+#include "net_smooth.h"
 
 Boolean IsGameSimulationComplete(void)
 {
@@ -50,11 +52,20 @@ Boolean StepGameSimulation(Boolean showPauseScreen)
 }
 
 static ClientReserve gClientReserve;
+static ClientExtrapolation gClientExtrapolation;
 
-// At each race's start: no host frames kept in hand until a freeze asks for them.
+// At each race's start: no host frames kept in hand until a freeze asks for them, and the
+// picture in step with the simulation.
 void ResetClientPlayoutReserve(int framesPerSecond)
 {
 	ClientReserve_Reset(&gClientReserve, framesPerSecond);
+	ClientExtrap_Reset(&gClientExtrapolation, gClientExtrapolate);
+}
+
+// How many frames the picture should run ahead of the simulation (NetSmooth.c draws it).
+float GetClientExtrapolationLead(void)
+{
+	return gClientExtrapolation.lead;
 }
 
 // Both client render paths consume through this boundary. In particular, the
@@ -75,6 +86,7 @@ Boolean AdvanceClientSimulation(Boolean showPauseScreen)
 		if (result == kHostConsume_Applied)
 		{
 			Boolean complete = StepGameSimulation(showPauseScreen);
+			NetSmooth_RecordStep();						// each car's motion, for the picture to run on
 			terrainUpdated = true;
 			if (complete)
 			{
@@ -94,7 +106,13 @@ Boolean AdvanceClientSimulation(Boolean showPauseScreen)
 			break;
 	}
 	if (gIsNetworkClient && gNetGameInProgress)
-		ClientReserve_Played(&gClientReserve, buffered, steps);
+	{
+		// A hold the picture runs through isn't a freeze yet: the reserve answers only the
+		// ones that outlast the extrapolation.
+		const bool holding = steps == 0 && buffered <= 0;
+		const bool visible = ClientExtrap_Played(&gClientExtrapolation, steps, holding);
+		ClientReserve_PlayedHold(&gClientReserve, buffered, steps, visible);
+	}
 	if (!terrainUpdated)
 		KeepTerrainAliveForRender();
 	return terrainUpdated;

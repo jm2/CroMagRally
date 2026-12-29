@@ -33,9 +33,17 @@ int ClientReserve_Plan(const ClientReserve *r, int buffered, int maxSteps)
 
 void ClientReserve_Played(ClientReserve *r, int buffered, int applied)
 {
+	ClientReserve_PlayedHold(r, buffered, applied, true);
+}
+
+
+void ClientReserve_PlayedHold(ClientReserve *r, int buffered, int applied, bool freezeVisible)
+{
 	if (applied <= 0)
 	{
 		if (buffered > 0)						// frames there but none applied (the race is over): not a freeze
+			return;
+		if (!freezeVisible)						// the picture ran through it: not yet a freeze to answer
 			return;
 
 				/* A FREEZE BEGINS: KEEP ONE MORE FRAME IN HAND */

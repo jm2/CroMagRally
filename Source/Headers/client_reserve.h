@@ -42,3 +42,8 @@ int		ClientReserve_Plan(const ClientReserve *r, int buffered, int maxSteps);
 
 // After a frame that had `buffered` host frames and applied `applied` of them.
 void	ClientReserve_Played(ClientReserve *r, int buffered, int applied);
+
+// The same, for a client whose picture runs through short holds (client_extrapolate.h): a hold
+// keeps another frame in hand only once it is a visible freeze. ClientReserve_Played is this
+// with every hold visible.
+void	ClientReserve_PlayedHold(ClientReserve *r, int buffered, int applied, bool freezeVisible);
