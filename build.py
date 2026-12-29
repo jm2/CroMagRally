@@ -77,13 +77,14 @@ if SYSTEM == "Darwin":
     help_build = "build app from Xcode project"
     help_package = "package up the game into a DMG"
 elif SYSTEM == "Windows":
-    default_generator = "Visual Studio 18 2026"
+    # Let CMake pick the newest Visual Studio installed: naming one fails on machines without it.
+    default_generator = None
     if MACHINE == "ARM64":
         default_architecture = "ARM64"
     else:
         default_architecture = "x64"
-    help_configure = f"generate {default_generator} solution"
-    help_build = f"build exe from {default_generator} solution"
+    help_configure = "generate Visual Studio solution"
+    help_build = "build exe from Visual Studio solution"
     help_package = "package up the game into a ZIP"
 else:
     default_generator = None
@@ -98,7 +99,7 @@ parser.add_argument("-3", "--build", default=False, action="store_true", help=f"
 parser.add_argument("-4", "--package", default=False, action="store_true", help=f"step 4: {help_package}")
 
 parser.add_argument("-G", metavar="<generator>", default=default_generator,
-        help=f"cmake project generator for step 2 (default: {default_generator})")
+        help=f"cmake project generator for step 2 (default: {default_generator or 'chosen by CMake'})")
 
 parser.add_argument("-A", metavar="<arch>", default=default_architecture,
         help=f"cmake platform name for step 2 (default: {default_architecture})")
