@@ -108,6 +108,58 @@ static void TestLongStepPaysLeadBack(void)
 }
 
 
+// A client that draws slower than the race ticks applies two host frames in most frames. Once it
+// is seen to, the picture goes no further behind and eases back level, without a jump; once it
+// keeps up again, a burst draws behind as before.
+static void TestSlowClientDrawsLevel(void)
+{
+	ClientExtrapolation e;
+	ClientExtrap_Reset(&e, true);
+	ClientExtrap_Played(&e, 1, 1.0f, false);
+	const int pattern[] = {2, 2, 1};						// about 40 frames a second on a 60 Hz race
+	int slowAt = -1;
+	for (int i = 0; i < 300; i++)
+	{
+		const float before = e.lead;
+		const int steps = pattern[i % 3];
+		const bool wasSlow = e.slow;
+		ClientExtrap_Played(&e, steps, (float) steps, false);
+		CHECK(e.lead <= 0.0f && e.lead >= -(float) CLIENT_EXTRAP_BEHIND_FRAMES);
+		if (wasSlow)
+		{
+			CHECK(e.lead >= before);						// never further behind
+			CHECK(e.lead - before <= CLIENT_EXTRAP_DECAY);	// and back level without a jump
+		}
+		if (e.slow && slowAt < 0)
+			slowAt = i;
+	}
+	CHECK(slowAt > 0 && slowAt < 60);						// seen within 60 frames, about 1.5 s here
+	CHECK(e.slow && e.lead == 0.0f);						// and level with the simulation
+
+	int frames = 0;
+	while (e.slow && frames < 300)							// it keeps up again
+	{
+		ClientExtrap_Played(&e, 1, 1.0f, false);
+		frames++;
+	}
+	CHECK(!e.slow && frames > 10);
+	ClientExtrap_Played(&e, 2, 2.0f, false);				// a burst draws behind again
+	CHECK(e.lead == -1.0f);
+
+	ClientExtrap_Reset(&e, true);							// a hold's lead is still paid back by catch-up
+	ClientExtrap_Played(&e, 1, 1.0f, false);
+	for (int i = 0; i < 40; i++)
+		ClientExtrap_Played(&e, 2, 2.0f, false);
+	CHECK(e.slow);
+	for (int i = 0; i < 4; i++)								// the first hold spends the frame of lag
+		ClientExtrap_Played(&e, 0, 0.0f, true);
+	CHECK(e.lead == 3.0f);
+	ClientExtrap_Played(&e, 3, 3.0f, false);
+	CHECK(e.lead == 1.0f);
+	ClientExtrap_Played(&e, 3, 3.0f, false);				// past zero on a slow client: level, the rest jumped
+	CHECK(e.lead == 0.0f);
+}
+
 // Off, it never runs ahead or behind and every hold is a visible freeze: the reserve sees #56's holds.
 static void TestDisabledIsEveryHold(void)
 {
@@ -156,6 +208,7 @@ int main(void)
 	TestLeadDecaysWithoutCatchUp();
 	TestLongStepPaysLeadBack();
 	TestBurstDrawsBehind();
+	TestSlowClientDrawsLevel();
 	TestDisabledIsEveryHold();
 	TestReserveAnswersVisibleFreeze();
 	puts("Client extrapolation tests passed");
