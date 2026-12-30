@@ -80,6 +80,7 @@ unset(_sdl_static_default)
 option(SANITIZE "Build with asan/ubsan" OFF)
 option(CMR_USE_GLES3 "Use OpenGL ES 3.0 instead of desktop OpenGL (Linux)" OFF)
 option(CMR_USE_IOS_ANGLE "Use ANGLE (Metal backend) instead of Apple OpenGLES on iOS" ON)
+option(CMR_NETLAB "Network test bed hooks (tools/netlab): race frame trace, emulated display rate, null renderer" OFF)
 set(CMR_ANGLE_IOS_DIR "" CACHE PATH "Path to extracted angle-ios directory (libEGL.xcframework, libGLESv2.xcframework, include/)")
 set(CMR_MACOS_CODE_SIGN_IDENTITY "" CACHE STRING
 	"Code-signing identity for macOS release builds; leave empty for unsigned local builds")
@@ -335,6 +336,14 @@ target_include_directories(${GAME_TARGET} PRIVATE
 
 if(CMR_USE_GLES3)
 	target_compile_definitions(${GAME_TARGET} PRIVATE CMR_USE_GLES3=1)
+endif()
+
+if(CMR_NETLAB)
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		message(FATAL_ERROR "CMR_NETLAB is Linux-only: tools/netlab lines the peers' traces up by "
+			"CLOCK_MONOTONIC, which every process on one Linux machine shares")
+	endif()
+	target_compile_definitions(${GAME_TARGET} PRIVATE CMR_NETLAB=1)
 endif()
 
 #------------------------------------------------------------------------------

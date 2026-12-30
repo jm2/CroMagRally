@@ -13,6 +13,7 @@
 #include "cpu_fill.h"
 #include "miscscreens.h"
 #include "network.h"
+#include "netlab.h"
 #include "race_metrics.h"
 #include <SDL3/SDL.h>
 #if defined(__ANDROID__)
@@ -1135,12 +1136,13 @@ static void PlayArea(void)
 	Net_RefreshLastHeard();						// CMR7 Stage 4: refresh liveness clocks so the long lobby/load gap can't trip a false drop
 
 	MakeFadeEvent(true);
+	NetLab_RaceStart();
 
-	
 	while(true)
 	{
 		uint64_t startTick = SDL_GetPerformanceCounter();
 		Boolean terrainUpdatedThisFrame = false;
+		const uint32_t netLabSimFrameBefore = gSimulationFrame;
 
 		Net_Pump();						// Stage 1: drain non-blocking send rings (cheap no-op outside net games)
 		NetCheck_ConnectionTimeouts();	// CMR7 Stage 4: per-connection lastHeard badge/drop policy (no-op outside net games)
@@ -1234,7 +1236,9 @@ static void PlayArea(void)
 		if (!terrainUpdatedThisFrame)
 			KeepTerrainAliveForRender();
 
-		OGL_DrawScene(DrawTerrain);
+		if (!NetLab_SkipRaceDraw())
+			OGL_DrawScene(DrawTerrain);
+		NetLab_RaceFrame(netLabSimFrameBefore, 1.0f, gIsNetworkClient && !terrainUpdatedThisFrame);
 
 		if (gCommandLine.smokeTestFrames && UpdateSmokeTestFrame())
 			break;
@@ -1327,6 +1331,7 @@ static void PlayArea(void)
 	}
 
 	gIsInGame = false;
+	NetLab_RaceEnd();
 	OGL_SetTargetFrameRate(0);
 
 	const Boolean localRace = gGameMode == GAME_MODE_PRACTICE

@@ -15,6 +15,7 @@
 #include "net_validation.h"
 #include "cpu_fill.h"
 #include "miscscreens.h"
+#include "netlab.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
@@ -252,7 +253,7 @@ static PendingEventSlot sHostPendingEvents[NET_MAX_PENDING_EVENTS];
 typedef struct { uint32_t effectiveFrame; uint8_t type; int8_t playerNum; uint16_t pad; Boolean applied; Boolean valid; } FrameEventEntry;
 static FrameEventEntry sFrameEventTable[NET_MAX_PENDING_EVENTS];
 
-static uint32_t sCPUPOWUses;				// kEvCpuThrow events applied this game (smoke runs compare peers)
+static uint32_t sCPUPOWUses;				// kEvCpuThrow events applied this game (smoke runs compare peers; see ApplyCPUPOW)
 
 // Connection-liveness badge (host: per-player slot; client: gNetBadge[0] = host link).
 static Boolean		gNetBadge[MAX_PLAYERS];
@@ -489,7 +490,13 @@ static void ApplyCPUPOW(int playerNum, uint16_t pad, uint32_t frame)
 	gPlayerInfo[playerNum].net.cpuPOWType = powType;
 	gPlayerInfo[playerNum].net.cpuPOWBackward = backward;
 	gPlayerInfo[playerNum].net.cpuPOWFrame = frame;
-	sCPUPOWUses++;
+
+	// A smoke race compares this count across peers once each has simulated smokeTestFrames frames.
+	// A client catching up steps several frames in one display frame, so it can be a frame or two
+	// past that when it reports: count only uses applied before it. Every peer applies an event at
+	// the same simulated frame, so the counts agree however the frames were batched.
+	if (!gCommandLine.smokeTestFrames || gSimulationFrame < (uint32_t) gCommandLine.smokeTestFrames)
+		sCPUPOWUses++;
 }
 
 int Net_GetNumHumansInGame(void)
@@ -1798,6 +1805,13 @@ void ResetClientHostRing(void)
 	sLastHostArrivalTick = TickCount();
 }
 
+#if CMR_NETLAB
+int NetLab_ClientBufferedHostFrames(void)
+{
+	return (sClientHostRing.tail - sClientHostRing.head + CLIENT_HOST_RING_SIZE) % CLIENT_HOST_RING_SIZE;
+}
+#endif
+
 //
 // Drain every readable host message into the ring (non-blocking). We only pull from the
 // socket while the ring has space, so a host control packet is never dropped (TCP
@@ -1946,6 +1960,7 @@ void ClientSend_ControlInfoToHost(void)
 	gClientOutMess.playerNum		= gMyNetworkPlayerNum;
 	gClientOutMess.pauseState		= gPlayerInfo[gMyNetworkPlayerNum].net.pauseState;
 	gClientOutMess.inputSeq			= gClientSendCounter[gMyNetworkPlayerNum]++;	// monotonic, client-owned
+	NetLab_ClientSent(gClientOutMess.inputSeq);
 	gClientOutMess.lastHostFrameSeen= gHostSendCounter;							// RTT/diagnostics
 	gClientOutMess.controlBits 		= gPlayerInfo[gMyNetworkPlayerNum].controlBits;
 	gClientOutMess.analogSteering	= gPlayerInfo[gMyNetworkPlayerNum].analogSteering;
@@ -2003,6 +2018,7 @@ void Host_PumpClientInputs(void)
 				sDepth[p].lastArrivalPC = now;
 
 					Queue_Push(p, cMsg);
+					NetLab_HostArrival(p, cMsg->inputSeq);
 				}
 				else
 				{
@@ -2077,6 +2093,7 @@ static void Host_UpdateDepth(int i)
 				sDepth[i].targetDepth = (uint8_t) dbase;
 		}
 		sDepth[i].baselineSec = now;
+		NetLab_HostBaseline(i, sDepth[i].baselineDepth);
 	}
 
 	// Decay one frame per 2s while above the live baseline and above the floor.
@@ -2111,7 +2128,9 @@ void Host_ConsumeClientInputs(void)
 
 			/* BOUNDED GRACE: re-poll a couple of times to catch near-miss kernel-buffered packets */
 
-	for (int g = 0; g < GRACE_RETRIES; g++)
+	int netLabGraceSleeps = 0;
+
+	for (int g = 0; g < NetLab_GraceRetries(GRACE_RETRIES); g++)
 	{
 		Boolean anyEmpty = false;
 		for (int i = 0; i < MAX_PLAYERS; i++)
@@ -2127,8 +2146,11 @@ void Host_ConsumeClientInputs(void)
 		if (!anyEmpty)
 			break;
 		SDL_Delay(1);
+		netLabGraceSleeps++;
 		Net_Pump();									// re-drain (host branch pumps client inputs into the queues)
 	}
+	if (netLabGraceSleeps)
+		NetLab_HostGrace(netLabGraceSleeps);
 
 	for (int i = 0; i < MAX_PLAYERS; i++)
 	{
@@ -2148,11 +2170,14 @@ void Host_ConsumeClientInputs(void)
 			Queue_Pop(i);
 
 		int B = Queue_Count(i);
+		NetLab_HostClientQueue(i, sDepth[i].targetDepth, B);
 
 		if (B == 0)
 		{
 					/* ---- SUBSTITUTE (underrun): hold last real input, never advance the ack ---- */
 
+			NetLab_HostSubstituted(i);
+			NetLab_HostDecision(i, B, D, 'S', S->lastAppliedSeq, 0, sDepth[i].baselineDepth);
 			gPlayerInfo[i].controlBits		= S->valid ? S->controlBits : 0;
 			gPlayerInfo[i].controlBits_New	= 0;								// no new edges while silent
 			gPlayerInfo[i].analogSteering	= S->valid ? S->analogSteering : (OGLVector2D){0,0};
@@ -2182,6 +2207,7 @@ void Host_ConsumeClientInputs(void)
 					/* ---- COALESCE down to D: OR-merge per-step edges, apply the newest ---- */
 
 			int toPop = B - D;
+			NetLab_HostCoalesced(i, toPop - 1);
 			uint32_t prev = S->controlBits;
 			uint32_t merged = 0;
 			NetClientControlInfoMessageType last;
@@ -2202,6 +2228,7 @@ void Host_ConsumeClientInputs(void)
 			gPlayerInfo[i].analogSteering	= last.analogSteering;
 			gPlayerInfo[i].net.pauseState	= last.pauseState;
 
+			NetLab_HostDecision(i, B, D, 'C', last.inputSeq, toPop, sDepth[i].baselineDepth);
 			Host_CommitApplied(i, &last);
 			sInputFlags[i] |= INPUT_FLAG_COALESCED;
 		}
@@ -2215,6 +2242,7 @@ void Host_ConsumeClientInputs(void)
 			gPlayerInfo[i].analogSteering	= p->analogSteering;
 			gPlayerInfo[i].net.pauseState	= p->pauseState;
 
+			NetLab_HostDecision(i, B, D, 'A', p->inputSeq, 1, sDepth[i].baselineDepth);
 			Host_CommitApplied(i, p);
 			Queue_Pop(i);
 		}
@@ -2293,6 +2321,9 @@ void SampleAndSendLocalInput(Boolean* outSchedulePause)
 //
 int Net_GetConnectionHint(void)
 {
+	const int labHint = NetLab_ConnectionHint();
+	if (labHint >= 0)
+		return labHint;
 #if defined(__APPLE__) && !defined(__IOS__) && !defined(__TVOS__)
 	// macOS Implementation using SystemConfiguration
 	int isWifi = 0;
