@@ -28,6 +28,7 @@ HostConsumeResult Client_ConsumeHostPacketFromRing(void)
 	paused = pause[packet++];
 	return kHostConsume_Applied;
 }
+int Client_GetBufferedHostFrames(void) { return available - packet; }
 void KeepTerrainAliveForRender(void) { retained++; }
 
 void ApplyPendingFrameEvents(void) { events++; if (leaveEvent) gGameOver = true; }
@@ -56,6 +57,7 @@ static void Reset(void)
 	retained = packet = available = consumed = 0;
 	gIsNetworkClient = gNetGameInProgress = true;
 	gClientCatchUpMax = 3;
+	ResetClientPlayoutReserve(60);
 }
 
 static int RunSchedule(const int* renders, int numRenders, Boolean inMenu)
@@ -94,6 +96,22 @@ static int RunSchedule(const int* renders, int numRenders, Boolean inMenu)
 	return -1;
 }
 
+// The consumer follows the playout reserve: after a freeze it keeps a host frame in hand.
+static void TestReserveKeepsFrameQueued(void)
+{
+	Reset();
+	available = 1;
+	CHECK(AdvanceClientSimulation(false));		// the first host frame starts the race
+	CHECK(packet == 1 && moves == 1);
+	CHECK(!AdvanceClientSimulation(false));		// empty ring: the freeze raises the reserve to one
+	available = 4;								// three host frames arrive
+	CHECK(AdvanceClientSimulation(false));
+	CHECK(packet == 3 && available - packet == 1);	// two applied, one kept in hand
+	available = 5;								// the next arrives: one played, one still in hand
+	CHECK(AdvanceClientSimulation(false));
+	CHECK(packet == 4 && available - packet == 1);
+}
+
 int main(void)
 {
 	const int one[] = {1}, catchUp[] = {3}, holds[] = {0, 0, 3, 0, 1};
@@ -116,6 +134,7 @@ int main(void)
 	CHECK(AdvanceClientSimulation(false));
 	CHECK(gGameOver && moves == 0 && terrainUpdates == 0 && retained == 1);
 	CHECK(packet == 1);  // departure must also leave later packets queued
+	TestReserveKeepsFrameQueued();
 	puts("Simulation completion tests passed");
 	return 0;
 }

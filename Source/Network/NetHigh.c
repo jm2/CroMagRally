@@ -1889,6 +1889,19 @@ HostConsumeResult Client_ConsumeHostPacketFromRing(void)
 	return applied ? kHostConsume_Applied : kHostConsume_Dup;
 }
 
+// Host control packets (host frames) waiting in the ring, the playout reserve's measure.
+// Other staged messages don't count: they never step the sim.
+int Client_GetBufferedHostFrames(void)
+{
+	int count = 0;
+	for (int i = sClientHostRing.head; i != sClientHostRing.tail; i = (i + 1) % CLIENT_HOST_RING_SIZE)
+	{
+		if (sClientHostRing.slots[i].kind == kRingEntry_Control)
+			count++;
+	}
+	return count;
+}
+
 //
 // True once no host packet has arrived for ~250ms of continuous absence. Keyed on ARRIVAL
 // time (not stepped==0) so a frame that only popped duplicates still counts as having

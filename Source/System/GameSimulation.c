@@ -2,6 +2,7 @@
 #include "netlab.h"
 #include "network.h"
 #include "miscscreens.h"
+#include "client_reserve.h"
 
 Boolean IsGameSimulationComplete(void)
 {
@@ -50,14 +51,27 @@ Boolean StepGameSimulation(Boolean showPauseScreen)
 	return IsGameSimulationComplete();
 }
 
+static ClientReserve gClientReserve;
+
+// At each race's start: no host frames kept in hand until a freeze asks for them.
+void ResetClientPlayoutReserve(int framesPerSecond)
+{
+	ClientReserve_Reset(&gClientReserve, framesPerSecond);
+}
+
 // Both client render paths consume through this boundary. In particular, the
-// completion packet is the last packet consumed, even if more are queued.
+// completion packet is the last packet consumed, even if more are queued. It applies
+// the host frames that have arrived, less the few the playout reserve keeps in hand
+// against a host frame landing just after this look (see client_reserve.h).
 Boolean AdvanceClientSimulation(Boolean showPauseScreen)
 {
 	Boolean terrainUpdated = false;
 	int duplicates = 0;
-	for (int steps = 0; steps < gClientCatchUpMax
-		&& gIsNetworkClient && gNetGameInProgress && !IsGameSimulationComplete();)
+	int steps = 0;
+	const int buffered = Client_GetBufferedHostFrames();
+	const int budget = ClientReserve_Plan(&gClientReserve, buffered, gClientCatchUpMax);
+	while (steps < budget
+		&& gIsNetworkClient && gNetGameInProgress && !IsGameSimulationComplete())
 	{
 		HostConsumeResult result = Client_ConsumeHostPacketFromRing();
 		if (result == kHostConsume_Applied)
@@ -81,6 +95,8 @@ Boolean AdvanceClientSimulation(Boolean showPauseScreen)
 		else
 			break;
 	}
+	if (gIsNetworkClient && gNetGameInProgress)
+		ClientReserve_Played(&gClientReserve, buffered, steps);
 	if (!terrainUpdated)
 		KeepTerrainAliveForRender();
 	return terrainUpdated;

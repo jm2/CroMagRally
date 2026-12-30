@@ -1127,6 +1127,7 @@ static void PlayArea(void)
 		int dinit = (Net_GetConnectionHint() == 1) ? 6 : 2;
 		for (int i = 0; i < dinit; i++)
 			ClientSend_ControlInfoToHost();
+		ResetClientPlayoutReserve(gTargetFPS);	// keep no host frames in hand until a freeze asks for them
 	}
 	else if (gIsNetworkHost)
 	{
