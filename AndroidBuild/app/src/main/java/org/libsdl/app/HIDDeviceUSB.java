@@ -170,7 +170,9 @@ class HIDDeviceUSB implements HIDDevice {
             int offset = 0;
             int length = report.length;
             boolean skipped_report_id = false;
-            byte report_number = report[0];
+            // Local change, not in SDL: read the report ID unsigned. A signed byte of
+            // 0x80 or more sign-extends and overwrites the report type in wValue.
+            int report_number = report[0] & 0xFF;
 
             if (report_number == 0x0) {
                 ++offset;
@@ -215,7 +217,8 @@ class HIDDeviceUSB implements HIDDevice {
         int offset = 0;
         int length = report.length;
         boolean skipped_report_id = false;
-        byte report_number = report[0];
+        // Local change, not in SDL: unsigned, as in writeReport().
+        int report_number = report[0] & 0xFF;
 
         if (mConnection == null) {
             Log.w(TAG, "readReport() called with no device connection");
