@@ -349,17 +349,23 @@ public class HIDDeviceManager {
         if (usbDevice == null) {
             return;
         }
-        List<Integer> devices = new ArrayList<Integer>();
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                devices.add(device.getId());
+        // Local change, not in SDL: the SDL thread reads mDevicesById under this lock,
+        // so take this device's entries out under it too. Shut them down and tell the
+        // native side outside it, as before.
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
+        synchronized (this) {
+            for (HIDDevice device : mDevicesById.values()) {
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device);
+                }
+            }
+            for (HIDDevice device : devices) {
+                mDevicesById.remove(device.getId());
             }
         }
-        for (int id : devices) {
-            HIDDevice device = mDevicesById.get(id);
-            mDevicesById.remove(id);
+        for (HIDDevice device : devices) {
             device.shutdown();
-            HIDDeviceDisconnected(id);
+            HIDDeviceDisconnected(device.getId());
         }
     }
 
@@ -369,14 +375,22 @@ public class HIDDeviceManager {
             return;
         }
         permission_granted = permission_granted && mUsbManager.hasPermission(usbDevice);
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                boolean opened = false;
-                if (permission_granted) {
-                    opened = device.open();
+        // Local change, not in SDL: find this device's entries under the lock the SDL
+        // thread reads mDevicesById under; open them and answer outside it, as before.
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
+        synchronized (this) {
+            for (HIDDevice device : mDevicesById.values()) {
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device);
                 }
-                HIDDeviceOpenResult(device.getId(), opened);
             }
+        }
+        for (HIDDevice device : devices) {
+            boolean opened = false;
+            if (permission_granted) {
+                opened = device.open();
+            }
+            HIDDeviceOpenResult(device.getId(), opened);
         }
     }
 
