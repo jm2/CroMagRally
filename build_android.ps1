@@ -221,6 +221,48 @@ $env:ANDROID_NDK_HOME = $DetectedAndroidNdk
 $env:ANDROID_NDK_ROOT = $DetectedAndroidNdk
 Write-Host "=== Using Android NDK $AndroidNdkVersion at $DetectedAndroidNdk ==="
 
+# Validate optional local release signing configuration up front so a typo or
+# missing password fails immediately instead of after compiling native libraries.
+$SignReleaseApk = $false
+$PinnedCertSha256 = $null
+$ZipalignBin = $null
+$ApksignerBin = $null
+if ($env:SKIP_GRADLE -ne "1") {
+    if (-not [string]::IsNullOrEmpty($env:CMR_KEYSTORE)) {
+        if ($GradleTask -ne "assembleRelease") {
+            throw "CMR_KEYSTORE is only supported with GRADLE_TASK=assembleRelease (got $GradleTask)."
+        }
+        if (-not (Test-Path -LiteralPath $env:CMR_KEYSTORE -PathType Leaf)) {
+            throw "CMR_KEYSTORE file not found: $($env:CMR_KEYSTORE)"
+        }
+        if ([string]::IsNullOrEmpty($env:CMR_KEYSTORE_PASS)) {
+            throw "CMR_KEYSTORE requires CMR_KEYSTORE_PASS."
+        }
+        if (-not [string]::IsNullOrEmpty($env:CMR_CERTIFICATE_SHA256)) {
+            $PinnedCertSha256 = ($env:CMR_CERTIFICATE_SHA256 -replace '[:\s]', '').ToLowerInvariant()
+            if ($PinnedCertSha256 -notmatch '^[0-9a-f]{64}$') {
+                throw "CMR_CERTIFICATE_SHA256 must be a 64-hex-character SHA-256 digest."
+            }
+        }
+        $BuildToolsDir = Join-Path $DetectedAndroidHome "build-tools/$AndroidBuildToolsVersion"
+        $ZipalignName = if ($HostIsWindows) { "zipalign.exe" } else { "zipalign" }
+        $ApksignerName = if ($HostIsWindows) { "apksigner.bat" } else { "apksigner" }
+        $ZipalignBin = Join-Path $BuildToolsDir $ZipalignName
+        $ApksignerBin = Join-Path $BuildToolsDir $ApksignerName
+        if (-not (Test-Path -LiteralPath $ZipalignBin -PathType Leaf) `
+            -or -not (Test-Path -LiteralPath $ApksignerBin -PathType Leaf)) {
+            throw "build-tools $AndroidBuildToolsVersion must provide $ZipalignName and $ApksignerName in $BuildToolsDir."
+        }
+        $SignReleaseApk = $true
+    }
+    elseif (-not [string]::IsNullOrEmpty($env:CMR_KEYSTORE_PASS) `
+        -or -not [string]::IsNullOrEmpty($env:CMR_KEY_ALIAS) `
+        -or -not [string]::IsNullOrEmpty($env:CMR_KEY_PASS) `
+        -or -not [string]::IsNullOrEmpty($env:CMR_CERTIFICATE_SHA256)) {
+        throw "CMR_KEYSTORE_PASS, CMR_KEY_ALIAS, CMR_KEY_PASS, and CMR_CERTIFICATE_SHA256 require CMR_KEYSTORE."
+    }
+}
+
 $AndroidDir = Join-Path $RootDir "AndroidBuild"
 $SdlDir = Join-Path $RootDir "extern/SDL3"
 
@@ -373,12 +415,89 @@ finally {
 }
 Write-Host "=== Success! Gradle task $GradleTask completed. ==="
 
+$SignedReleaseApk = Join-Path $AndroidDir "app/build/outputs/apk/release/app-release.apk"
+if ($SignReleaseApk) {
+    $UnsignedReleaseApk = Join-Path $AndroidDir "app/build/outputs/apk/release/app-release-unsigned.apk"
+    if (-not (Test-Path -LiteralPath $UnsignedReleaseApk -PathType Leaf)) {
+        throw "Expected unsigned release APK at $UnsignedReleaseApk."
+    }
+
+    Write-Host "=== Aligning, signing, and verifying release APK ==="
+    $SignTempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cmr-android-sign-" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $SignTempDir | Out-Null
+    try {
+        $AlignedReleaseApk = Join-Path $SignTempDir "aligned.apk"
+        $StagedSignedApk = Join-Path $SignTempDir "signed.apk"
+        & $ZipalignBin -f -P 16 4 $UnsignedReleaseApk $AlignedReleaseApk
+        if ($LASTEXITCODE -ne 0) {
+            throw "zipalign failed for $UnsignedReleaseApk."
+        }
+
+        $ApksignerArgs = @(
+            "sign",
+            "--ks", $env:CMR_KEYSTORE,
+            "--ks-pass", "env:CMR_KEYSTORE_PASS",
+            "--v1-signing-enabled", "false",
+            "--v4-signing-enabled", "false",
+            "--out", $StagedSignedApk
+        )
+        if (-not [string]::IsNullOrEmpty($env:CMR_KEY_PASS)) {
+            $ApksignerArgs += @("--key-pass", "env:CMR_KEY_PASS")
+        }
+        if (-not [string]::IsNullOrEmpty($env:CMR_KEY_ALIAS)) {
+            $ApksignerArgs += @("--ks-key-alias", $env:CMR_KEY_ALIAS)
+        }
+        $ApksignerArgs += $AlignedReleaseApk
+
+        & $ApksignerBin @ApksignerArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "apksigner sign failed."
+        }
+
+        & $ZipalignBin -c -P 16 4 $StagedSignedApk
+        if ($LASTEXITCODE -ne 0) {
+            throw "zipalign verification failed for $StagedSignedApk."
+        }
+
+        $CertLines = & $ApksignerBin verify --verbose --print-certs $StagedSignedApk
+        if ($LASTEXITCODE -ne 0) {
+            throw "apksigner verify failed for $StagedSignedApk."
+        }
+        $FoundCerts = @(
+            $CertLines |
+            ForEach-Object {
+                if ($_ -match '^.* certificate SHA-256 digest:\s*(\S+)\s*$') {
+                    $Matches[1].Trim()
+                }
+            } |
+            Sort-Object -Unique
+        )
+        if ($FoundCerts.Count -ne 1 -or $FoundCerts[0] -notmatch '^[0-9a-f]{64}$') {
+            $Joined = $FoundCerts -join ", "
+            throw "Could not read a single certificate SHA-256 from apksigner; got: '$Joined'"
+        }
+        $FoundCert = $FoundCerts[0]
+        if ($PinnedCertSha256 -and $FoundCert -ne $PinnedCertSha256) {
+            throw "$SignedReleaseApk is signed with $FoundCert, not pinned CMR_CERTIFICATE_SHA256 ($PinnedCertSha256)."
+        }
+
+        Move-Item -LiteralPath $StagedSignedApk -Destination $SignedReleaseApk -Force
+    }
+    finally {
+        Remove-Item -LiteralPath $SignTempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "=== Signed release APK: $SignedReleaseApk (SHA-256: $FoundCert) ==="
+}
+
 if ($Run) {
     $ApkPath = if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_APK_PATH)) {
         [System.IO.Path]::GetFullPath($env:ANDROID_APK_PATH)
     }
     elseif ($GradleTask -eq "assembleDebug") {
         Join-Path $AndroidDir "app/build/outputs/apk/debug/app-debug.apk"
+    }
+    elseif ($SignReleaseApk) {
+        $SignedReleaseApk
     }
     else {
         throw "ANDROID_APK_PATH is required when running Gradle task $GradleTask."

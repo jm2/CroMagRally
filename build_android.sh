@@ -121,6 +121,48 @@ export ANDROID_NDK_HOME="$DETECTED_ANDROID_NDK"
 export ANDROID_NDK_ROOT="$DETECTED_ANDROID_NDK"
 echo "=== Using Android NDK $ANDROID_NDK_VERSION at $ANDROID_NDK_HOME ==="
 
+# Validate optional local release signing configuration up front so a typo or
+# missing password fails immediately instead of after compiling native libraries.
+SIGN_RELEASE_APK=false
+PINNED_CERT_SHA256=""
+ZIPALIGN_BIN=""
+APKSIGNER_BIN=""
+if [ "${SKIP_GRADLE:-0}" != "1" ]; then
+    if [ -n "${CMR_KEYSTORE:-}" ]; then
+        if [ "$GRADLE_TASK" != "assembleRelease" ]; then
+            echo "Error: CMR_KEYSTORE is only supported with GRADLE_TASK=assembleRelease (got $GRADLE_TASK)." >&2
+            exit 1
+        fi
+        if [ ! -f "$CMR_KEYSTORE" ]; then
+            echo "Error: CMR_KEYSTORE file not found: $CMR_KEYSTORE" >&2
+            exit 1
+        fi
+        if [ -z "${CMR_KEYSTORE_PASS:-}" ]; then
+            echo "Error: CMR_KEYSTORE requires CMR_KEYSTORE_PASS." >&2
+            exit 1
+        fi
+        if [ -n "${CMR_CERTIFICATE_SHA256:-}" ]; then
+            PINNED_CERT_SHA256="$(tr -d ': \t\r\n' <<< "$CMR_CERTIFICATE_SHA256" | tr 'A-F' 'a-f')"
+            if [[ ! "$PINNED_CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "Error: CMR_CERTIFICATE_SHA256 must be a 64-hex-character SHA-256 digest." >&2
+                exit 1
+            fi
+        fi
+        BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+        ZIPALIGN_BIN="$BUILD_TOOLS_DIR/zipalign"
+        APKSIGNER_BIN="$BUILD_TOOLS_DIR/apksigner"
+        if [ ! -x "$ZIPALIGN_BIN" ] || [ ! -x "$APKSIGNER_BIN" ]; then
+            echo "Error: build-tools $ANDROID_BUILD_TOOLS_VERSION must provide executable zipalign and apksigner in $BUILD_TOOLS_DIR." >&2
+            exit 1
+        fi
+        SIGN_RELEASE_APK=true
+    elif [ -n "${CMR_KEYSTORE_PASS:-}" ] || [ -n "${CMR_KEY_ALIAS:-}" ] \
+        || [ -n "${CMR_KEY_PASS:-}" ] || [ -n "${CMR_CERTIFICATE_SHA256:-}" ]; then
+        echo "Error: CMR_KEYSTORE_PASS, CMR_KEY_ALIAS, CMR_KEY_PASS, and CMR_CERTIFICATE_SHA256 require CMR_KEYSTORE." >&2
+        exit 1
+    fi
+fi
+
 ANDROID_DIR="AndroidBuild"
 SDL_DIR="extern/SDL3"
 
@@ -240,11 +282,64 @@ echo "=== Running Gradle task: $GRADLE_TASK ==="
 
 echo "=== Success! Gradle task $GRADLE_TASK completed. ==="
 
+SIGNED_RELEASE_APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
+if [ "$SIGN_RELEASE_APK" = true ]; then
+    UNSIGNED_RELEASE_APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
+    if [ ! -f "$UNSIGNED_RELEASE_APK" ]; then
+        echo "Error: expected unsigned release APK at $UNSIGNED_RELEASE_APK." >&2
+        exit 1
+    fi
+
+    echo "=== Aligning, signing, and verifying release APK ==="
+    SIGN_TEMP_DIR="$(mktemp -d)"
+    trap 'rm -rf -- "${SIGN_TEMP_DIR:-}"' EXIT
+    ALIGNED_RELEASE_APK="$SIGN_TEMP_DIR/aligned.apk"
+    STAGED_SIGNED_APK="$SIGN_TEMP_DIR/signed.apk"
+
+    "$ZIPALIGN_BIN" -f -P 16 4 "$UNSIGNED_RELEASE_APK" "$ALIGNED_RELEASE_APK"
+    APKSIGNER_ARGS=(
+        sign
+        --ks "$CMR_KEYSTORE"
+        --ks-pass env:CMR_KEYSTORE_PASS
+        --v1-signing-enabled false
+        --v4-signing-enabled false
+        --out "$STAGED_SIGNED_APK"
+    )
+    if [ -n "${CMR_KEY_PASS:-}" ]; then
+        APKSIGNER_ARGS+=(--key-pass env:CMR_KEY_PASS)
+    fi
+    if [ -n "${CMR_KEY_ALIAS:-}" ]; then
+        APKSIGNER_ARGS+=(--ks-key-alias "$CMR_KEY_ALIAS")
+    fi
+    APKSIGNER_ARGS+=("$ALIGNED_RELEASE_APK")
+
+    "$APKSIGNER_BIN" "${APKSIGNER_ARGS[@]}"
+    "$ZIPALIGN_BIN" -c -P 16 4 "$STAGED_SIGNED_APK"
+
+    CERTS="$("$APKSIGNER_BIN" verify --verbose --print-certs "$STAGED_SIGNED_APK")"
+    FOUND_CERT="$(sed -n 's/^.* certificate SHA-256 digest:[[:space:]]*//p' <<< "$CERTS" | tr -d '\r' | sort -u)"
+    if [[ ! "$FOUND_CERT" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Error: could not read a single certificate SHA-256 from apksigner; got: '$FOUND_CERT'" >&2
+        exit 1
+    fi
+    if [ -n "$PINNED_CERT_SHA256" ] && [ "$FOUND_CERT" != "$PINNED_CERT_SHA256" ]; then
+        echo "Error: $SIGNED_RELEASE_APK is signed with $FOUND_CERT, not pinned CMR_CERTIFICATE_SHA256 ($PINNED_CERT_SHA256)." >&2
+        exit 1
+    fi
+
+    mv -f "$STAGED_SIGNED_APK" "$SIGNED_RELEASE_APK"
+    rm -rf -- "$SIGN_TEMP_DIR"
+    SIGN_TEMP_DIR=""
+    echo "=== Signed release APK: $SIGNED_RELEASE_APK (SHA-256: $FOUND_CERT) ==="
+fi
+
 if [ "$DO_RUN" = true ]; then
     if [ -n "${ANDROID_APK_PATH:-}" ]; then
         APK_PATH="$ANDROID_APK_PATH"
     elif [ "$GRADLE_TASK" = "assembleDebug" ]; then
         APK_PATH="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
+    elif [ "$SIGN_RELEASE_APK" = true ]; then
+        APK_PATH="$SIGNED_RELEASE_APK"
     else
         echo "Error: ANDROID_APK_PATH is required when running Gradle task $GRADLE_TASK."
         exit 1

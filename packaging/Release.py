@@ -10,8 +10,8 @@ import tempfile
 
 BUILD_JOBS = (
     "build-source", "build-linux-appimage", "build-windows", "build-windows-arm64",
-    "build-macos", "build-android", "build-ios", "build-tvos", "build-linux-deb",
-    "build-linux-rpm", "build-linux-arch", "build-linux-flatpak",
+    "build-macos", "build-android", "android-sign", "build-ios", "build-tvos",
+    "build-linux-deb", "build-linux-rpm", "build-linux-arch", "build-linux-flatpak",
 )
 
 
@@ -32,7 +32,7 @@ def expected_assets(version, mac_signed, production):
         "linux-x86_64.pkg.tar.zst",
     )}
     names.add(f"{prefix}-mac{'' if mac_signed else '-unsigned'}.dmg")
-    names.add(f"{prefix}-android{'' if production else '-unsigned'}.apk")
+    names.add(f"{prefix}-android{'' if production else '-throwaway'}.apk")
     for arch in ("x86_64", "aarch64"):
         for extension in ("AppImage", "deb", "rpm", "flatpak"):
             names.add(f"{prefix}-linux-{arch}.{extension}")

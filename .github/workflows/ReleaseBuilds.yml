@@ -1,13 +1,18 @@
 name: Make Release Builds
 
 # Pushed version tags are the single production trigger. Manual dispatches are smoke builds:
-# desktop/mobile artifacts that require credentials are explicitly labeled unsigned and are
-# never attached to a GitHub Release.
+# desktop/Apple mobile artifacts that require credentials are labeled unsigned, the Android
+# smoke APK is signed with an ephemeral throwaway key (`-android-throwaway.apk`) so signing
+# and certificate parsing are still exercised, and smoke builds are never attached to a
+# GitHub Release.
 #
-# Signing posture (this fork is sideload-only): Android releases REQUIRE the keystore
-# secrets. macOS releases use Developer-ID signing + notarization when all six Apple
-# secrets are configured, and fall back to an ad-hoc-signed, un-notarized disk image when
-# none are; a PARTIAL Apple secret set fails loudly instead of silently downgrading.
+# Signing posture (this fork is sideload-only): Android releases sign in an isolated
+# `android-sign` job (no repo checkout) using the `android-release` environment secrets
+# (`ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD`) and verify the certificate against the
+# `ANDROID_CERTIFICATE_SHA256` repository variable. macOS releases use Developer-ID signing
+# + notarization when all six Apple secrets are configured, and fall back to an
+# ad-hoc-signed, un-notarized disk image when none are; a PARTIAL Apple secret set fails
+# loudly instead of silently downgrading.
 on:
   push:
     tags: ['v[0-9]*.[0-9]*.[0-9]*']
@@ -296,14 +301,13 @@ jobs:
 
   build-android:
     needs: release_metadata
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30   # SDL3 is compiled from source for TWO ABIs (x86_64 + arm64-v8a)
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with: {submodules: 'recursive'}   # extern/Pomme + extern/SDL3 are required by CMakeLists
-
-      - name: Extract game version
-        run: echo "GAME_VERSION=${{ needs.release_metadata.outputs.game_version }}" >> "$GITHUB_ENV"
+        with:
+          submodules: 'recursive'   # extern/Pomme + extern/SDL3 are required by CMakeLists
+          persist-credentials: false
 
       - name: Set up JDK 17   # AGP 9.0.0 / Gradle 9.2.1 require JDK 17+
         uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
@@ -320,22 +324,6 @@ jobs:
         run: |
           sdkmanager --install "platforms;android-35" "build-tools;37.0.0" "ndk;29.0.14206865"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/29.0.14206865" >> "$GITHUB_ENV"
-
-      - name: Require complete Android signing configuration for a release
-        if: ${{ github.event_name == 'push' }}
-        env:
-          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          for name in ANDROID_SIGNING_KEY ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::error::Missing required Android release secret: $name"
-              exit 1
-            fi
-          done
 
       - name: Build native libs (arm64-v8a + x86_64), assets, and release APK
         env:
@@ -363,46 +351,130 @@ jobs:
           print(f"Verified dual-ABI APK native libs: {so_entries}")
           PY
 
-      - name: Sign and verify release APK
-        if: ${{ github.event_name == 'push' }}
-        env:
-          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          unsigned=AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
-          aligned="$RUNNER_TEMP/CroMagRally-aligned.apk"
-          output="CroMagRally-${GAME_VERSION}-android.apk"
-          keystore="$RUNNER_TEMP/CroMagRally-release.jks"
-          test -f "$unsigned"
-          printf '%s' "$ANDROID_SIGNING_KEY" | base64 --decode > "$keystore"
-          build_tools="$ANDROID_SDK_ROOT/build-tools/37.0.0"
-          "$build_tools/zipalign" -f -P 16 4 "$unsigned" "$aligned"
-          "$build_tools/apksigner" sign \
-            --ks "$keystore" \
-            --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-            --key-pass env:ANDROID_KEY_PASSWORD \
-            --out "$output" \
-            "$aligned"
-          "$build_tools/zipalign" -c -P 16 -v 4 "$output"
-          "$build_tools/apksigner" verify --verbose --print-certs "$output"
-          rm -f "$keystore" "$aligned"
-          echo "ANDROID_ARTIFACT=$output" >> "$GITHUB_ENV"
-          echo "ANDROID_ARTIFACT_NAME=CroMagRally-${GAME_VERSION}-android" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: unsigned-android
+          path: AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
 
-      - name: Stage unsigned manual smoke APK
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+  # Android installs an update only if it is signed with the installed package's key, so
+  # every release must use the same certificate (BUILD.md, "Android release signing").
+  # This job checks out nothing, so no project or build code runs beside the key. The key
+  # lives in the `android-release` environment, which only `v*` tags may use; manual
+  # `workflow_dispatch` smoke runs never request the environment, never get the key, and
+  # sign with an ephemeral throwaway key instead so `zipalign` and `apksigner` certificate
+  # verification are still exercised before release day.
+  android-sign:
+    name: Sign Android APK
+    needs: [release_metadata, build-android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment: ${{ github.event_name == 'push' && 'android-release' || '' }}
+    steps:
+      # Download by exact artifact name so another job's upload cannot stand in for the APK.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: unsigned-android
+          path: unsigned
+
+      - name: Align, sign, and verify APK
+        env:
+          GAME_VERSION: ${{ needs.release_metadata.outputs.game_version }}
+          PRODUCTION: ${{ github.event_name == 'push' && 'true' || 'false' }}
+          KEYSTORE: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE || '' }}
+          KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          CERTIFICATE: ${{ vars.ANDROID_CERTIFICATE_SHA256 }}
+          BUILD_TOOLS_VERSION: "37.0.0"
         run: |
           set -euo pipefail
-          source=AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
-          output="CroMagRally-${GAME_VERSION}-android-unsigned.apk"
-          test -f "$source"
-          cp "$source" "$output"
+          unsigned="unsigned/app-release-unsigned.apk"
+          test -f "$unsigned"
+
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk" || ! -d "$sdk" ]]; then
+            echo "::error::Android SDK not found in ANDROID_HOME or ANDROID_SDK_ROOT" >&2
+            exit 1
+          fi
+          tools="$sdk/build-tools/$BUILD_TOOLS_VERSION"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/zipalign" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;$BUILD_TOOLS_VERSION" > /dev/null
+          fi
+
+          # Extract the SHA-256 of every certificate signing the APK, one per line.
+          # apksigner prints "Signer #1 certificate SHA-256 digest: ..." up to build-tools 36,
+          # and "V3.0 Signer: certificate SHA-256 digest: ..." from 37+, so match any prefix.
+          certificates() {
+            local certs
+            certs=$("$tools/apksigner" verify --verbose --print-certs "$1") || return
+            { echo "### ${2##*/}"; echo '```'; echo "$certs"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            sed -n 's/^.* certificate SHA-256 digest:[[:space:]]*//p' <<< "$certs" | sort -u
+          }
+
+          key="$RUNNER_TEMP/android.keystore"
+          aligned="$RUNNER_TEMP/CroMagRally-aligned.apk"
+          staged="$RUNNER_TEMP/CroMagRally-signed.apk"
+          trap 'rm -f "$key" "$aligned" "$staged"' EXIT
+
+          if [[ "$PRODUCTION" == "true" ]]; then
+            if [[ -z "$KEYSTORE" || -z "$KEYSTORE_PASSWORD" || -z "$CERTIFICATE" ]]; then
+              echo "::error::Android release signing is not configured (set ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD in the android-release environment and ANDROID_CERTIFICATE_SHA256 as a repository variable; see BUILD.md)" >&2
+              exit 1
+            fi
+            pin=$(tr -d ': \t\r\n' <<< "$CERTIFICATE" | tr 'A-F' 'a-f')
+            if [[ ! "$pin" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::ANDROID_CERTIFICATE_SHA256 must be a 64-hex-character SHA-256 digest; got: '$CERTIFICATE'" >&2
+              exit 1
+            fi
+            (umask 077 && base64 -d <<< "$KEYSTORE" > "$key")
+            output="CroMagRally-${GAME_VERSION}-android.apk"
+            artifact_name="CroMagRally-${GAME_VERSION}-android"
+          else
+            echo "::notice::Manual smoke build: signing Android APK with an ephemeral throwaway key (not installable as an update over releases)"
+            KEYSTORE_PASSWORD=$(openssl rand -hex 24)
+            export KEYSTORE_PASSWORD
+            (umask 077 && keytool -genkeypair -keystore "$key" -storetype PKCS12 \
+              -storepass:env KEYSTORE_PASSWORD -alias throwaway \
+              -keyalg RSA -keysize 3072 -validity 10000 \
+              -dname "CN=Cro-Mag Rally Smoke Throwaway" >/dev/null 2>&1)
+            output="CroMagRally-${GAME_VERSION}-android-throwaway.apk"
+            artifact_name="CroMagRally-${GAME_VERSION}-android-throwaway"
+          fi
+
+          "$tools/zipalign" -f -P 16 4 "$unsigned" "$aligned"
+          # minSdkVersion is 24 (Android 7.0), which supports APK Signature Scheme v2/v3;
+          # disable legacy v1 JAR signing and v4 (.idsig) sidecar generation.
+          "$tools/apksigner" sign \
+            --ks "$key" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --v1-signing-enabled false \
+            --v4-signing-enabled false \
+            --out "$staged" \
+            "$aligned"
+          "$tools/zipalign" -c -P 16 4 "$staged"
+
+          found=$(certificates "$staged" "$output")
+          if [[ "$PRODUCTION" == "true" ]]; then
+            # A different key would publish an APK that no existing player can update to.
+            if [[ "$found" != "$pin" ]]; then
+              echo "::error::$output is not signed with only the certificate ANDROID_CERTIFICATE_SHA256 names; found: '$found'" >&2
+              exit 1
+            fi
+          else
+            # Still parse the certificate on smoke runs so an apksigner output change
+            # stops a smoke run instead of a release.
+            if [[ ! "$found" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Could not read a single certificate SHA-256 for $output from $tools/apksigner; got: '$found'" >&2
+              exit 1
+            fi
+          fi
+
+          mv -f "$staged" "$output"
           echo "ANDROID_ARTIFACT=$output" >> "$GITHUB_ENV"
-          echo "ANDROID_ARTIFACT_NAME=CroMagRally-${GAME_VERSION}-android-unsigned" >> "$GITHUB_ENV"
+          echo "ANDROID_ARTIFACT_NAME=$artifact_name" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -661,12 +733,14 @@ jobs:
   checksums:
     name: Validate complete artifact set and checksums
     runs-on: ubuntu-24.04
-    needs: [release_metadata, build-source, build-linux-appimage, build-windows, build-windows-arm64, build-macos, build-android, build-ios, build-tvos, build-linux-deb, build-linux-rpm, build-linux-arch, build-linux-flatpak]
+    needs: [release_metadata, build-source, build-linux-appimage, build-windows, build-windows-arm64, build-macos, build-android, android-sign, build-ios, build-tvos, build-linux-deb, build-linux-rpm, build-linux-arch, build-linux-flatpak]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: artifacts
+          # Release/smoke artifacts only (excludes the intermediate `unsigned-android` APK).
+          pattern: CroMagRally-*
       - name: Require every artifact and generate complete checksums
         env:
           GAME_VERSION: ${{ needs.release_metadata.outputs.game_version }}
@@ -691,6 +765,7 @@ jobs:
       - build-windows-arm64
       - build-macos
       - build-android
+      - android-sign
       - build-ios
       - build-tvos
       - build-linux-deb

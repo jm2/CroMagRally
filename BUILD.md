@@ -118,20 +118,82 @@ The unsigned `.ipa` / `.app` must be re-signed (AltStore / Sideloadly, or your o
 
 `JAVA_HOME`, `ANDROID_HOME`, and the pinned NDK are auto-detected from a standard Android Studio install; set them explicitly if the build can't find them. Both wrappers require Ninja and share the same CMake generator, so switching shells preserves compatible incremental builds. Windows users can run `build_android.ps1`, which enforces the same SDK/NDK and staging rules. Environment knobs: `ABIS="arm64-v8a"` limits which supported ABIs are built, `GRADLE_TASK=assembleRelease` selects a different Gradle assembly task, and `SKIP_GRADLE=1` provides a local native-only compile check. Pull-request CI assembles and lints both arm64-v8a Debug and x86_64 Release APKs.
 
+To sign a local release build with your own keystore (aligned for 16 KB pages with APK Signature Scheme v2/v3 only, matching CI), pass `GRADLE_TASK=assembleRelease` with `CMR_KEYSTORE` and `CMR_KEYSTORE_PASS` (and optionally `CMR_KEY_ALIAS` and `CMR_KEY_PASS` if the keystore holds multiple keys or uses a separate key password, plus `CMR_CERTIFICATE_SHA256` to assert the certificate fingerprint):
+
+```bash
+GRADLE_TASK=assembleRelease \
+CMR_KEYSTORE=/path/to/cromagrally-android.p12 \
+CMR_KEYSTORE_PASS=... \
+./build_android.sh          # -> AndroidBuild/app/build/outputs/apk/release/app-release.apk
+```
+
+Passwords are read by `apksigner` strictly from the environment, never passed on a command line. Passing `run` (or `-Run` in `build_android.ps1`) installs and launches the signed `app-release.apk` automatically.
+
 ## CI release signing secrets
 
-`.github/workflows/ReleaseBuilds.yml` starts production builds when a `vMAJOR.MINOR.PATCH` tag is pushed and requires the Android keystore secrets. The tag must match `version.properties`. Every build must succeed before a complete, checksummed artifact bundle is uploaded to a draft GitHub Release; publication happens only after downloading and verifying every draft asset. Failed builds or uploads leave no public incomplete release. Re-run the failed workflow to retry; already public releases are never overwritten. For macOS, it uses Developer-ID signing + notarization when all six Apple secrets are configured, and falls back to an ad-hoc-signed, un-notarized `-unsigned.dmg` disk image when none are set (the release notes disclose its ad-hoc signing and lack of notarization); a partial Apple secret set fails the release instead of silently downgrading. Manual workflow runs are smoke builds and label credential-dependent outputs as **unsigned**. The iOS and tvOS jobs intentionally emit unsigned sideload artifacts that must be re-signed before installation on hardware.
+`.github/workflows/ReleaseBuilds.yml` starts production builds when a `vMAJOR.MINOR.PATCH` tag is pushed. The tag must match `version.properties`. Every build and signing job must succeed before a complete, checksummed artifact bundle is uploaded to a draft GitHub Release; publication happens only after downloading and verifying every draft asset. Failed builds or uploads leave no public incomplete release. Re-run the failed workflow to retry; already public releases are never overwritten. For macOS, it uses Developer-ID signing + notarization when all six Apple secrets are configured, and falls back to an ad-hoc-signed, un-notarized `-unsigned.dmg` disk image when none are set (the release notes disclose its ad-hoc signing and lack of notarization); a partial Apple secret set fails the release instead of silently downgrading. Manual `workflow_dispatch` runs are smoke builds: macOS/iOS/tvOS outputs are labeled `-unsigned`, the Android APK is signed with an ephemeral throwaway key (`-android-throwaway.apk`) without touching release credentials, and nothing is attached to a GitHub Release. The iOS and tvOS jobs intentionally emit unsigned sideload artifacts that must be re-signed before installation on hardware.
 
-| Secret | Used for |
-|--------|----------|
-| `APPLE_CODE_SIGN_IDENTITY` | macOS `.app` / SDL codesigning identity |
-| `APPLE_DEVELOPER_CERTIFICATE_P12_BASE64` / `…_PASSWORD` | macOS signing certificate (base64 `.p12` + password) |
-| `APPLE_NOTARIZATION_USERNAME` / `…_PASSWORD` | macOS notarization (notarytool) |
-| `APPLE_DEVELOPMENT_TEAM` | macOS notarization team ID |
-| `ANDROID_SIGNING_KEY` | base64 Android release keystore |
-| `ANDROID_KEY_ALIAS` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_PASSWORD` | Android keystore alias + passwords |
+| Secret / Variable | Scope | Used for |
+|-------------------|-------|----------|
+| `APPLE_CODE_SIGN_IDENTITY` | Repository secret | macOS `.app` / SDL codesigning identity |
+| `APPLE_DEVELOPER_CERTIFICATE_P12_BASE64` / `…_PASSWORD` | Repository secrets | macOS signing certificate (base64 `.p12` + password) |
+| `APPLE_NOTARIZATION_USERNAME` / `…_PASSWORD` | Repository secrets | macOS notarization (notarytool) |
+| `APPLE_DEVELOPMENT_TEAM` | Repository secret | macOS notarization team ID |
+| `ANDROID_KEYSTORE` | `android-release` environment secret | base64 single-key PKCS #12 Android release keystore |
+| `ANDROID_KEYSTORE_PASSWORD` | `android-release` environment secret | password for `ANDROID_KEYSTORE` |
+| `ANDROID_CERTIFICATE_SHA256` | Repository variable | expected SHA-256 certificate digest of the Android signing key |
 
 (Note: `SECRETS.md` in the repo root documents in-game cheat codes, **not** these CI secrets.)
+
+### Android release signing
+
+Android installs an update only if it is signed with the installed app's key, so every release must use the same certificate. **Losing the key forces every player to uninstall Cro-Mag Rally (losing their saved progress and settings) before installing the next release.** Keep an offline backup of the keystore and its password outside GitHub.
+
+`build-android` compiles the native libraries and assembles `app-release-unsigned.apk` without any signing credentials. A separate `android-sign` job — which checks out no repository code — downloads that unsigned APK by exact artifact name, 16 KB `zipalign`s it, signs it with APK Signature Scheme v2/v3 only (`--v1-signing-enabled false --v4-signing-enabled false`), verifies alignment and signature, and stops the release unless the APK's sole signing certificate matches `ANDROID_CERTIFICATE_SHA256`.
+
+The signing secrets live in the `android-release` GitHub Environment, restricted to `v*` tags only (so workflows on branches and pull requests, as well as manual `workflow_dispatch` smoke runs, never receive the key):
+
+```bash
+# 1. Create the android-release environment restricted to v* tags only
+gh api -X PUT repos/jm2/CroMagRally/environments/android-release \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST repos/jm2/CroMagRally/environments/android-release/deployment-branch-policies \
+  -f name='v*' -f type=tag
+
+# 2. Generate a single-key PKCS #12 keystore once
+keytool -genkeypair -keystore cromagrally-android.p12 -storetype PKCS12 -alias cromagrally \
+  -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=Cro-Mag Rally, O=jm2"
+
+# 3. Upload the keystore and password to the android-release environment
+base64 -w0 cromagrally-android.p12 |
+  gh secret set ANDROID_KEYSTORE --env android-release --repo jm2/CroMagRally
+gh secret set ANDROID_KEYSTORE_PASSWORD --env android-release --repo jm2/CroMagRally
+
+# 4. Pin the certificate's SHA-256 fingerprint as a repository variable
+keytool -exportcert -keystore cromagrally-android.p12 -alias cromagrally | sha256sum | cut -d' ' -f1 |
+  gh variable set ANDROID_CERTIFICATE_SHA256 --repo jm2/CroMagRally
+```
+
+Do **not** keep Android signing secrets as repository-level secrets (which any workflow on any branch can read); `gh secret list --repo jm2/CroMagRally` should list no `ANDROID_*` secrets.
+
+### Checking an Android download
+
+Official Android releases from this fork after `v3.2.0` are signed with the same 4096-bit RSA certificate (`CN=Cro-Mag Rally, O=jm2`), whose SHA-256 fingerprint is:
+
+```text
+927ec1345da2809fd1433bbbf9529a7e13145a4a8fff5f8aabcf55794fab5455
+```
+
+(Releases `v3.1.0` through `v3.2.0` were signed with an earlier key, so players upgrading from `v3.2.0` or earlier must uninstall that build before installing a newer release.)
+
+Verify a downloaded APK with `apksigner` from the Android SDK build-tools:
+
+```bash
+apksigner verify --verbose --print-certs CroMagRally-<version>-android.apk
+```
+
+Confirm that the `certificate SHA-256 digest` line matches the fingerprint above. Android itself rejects any update signed with a different certificate.
 
 ## Licensing packaged builds
 
