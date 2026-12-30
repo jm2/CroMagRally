@@ -275,8 +275,8 @@ headers not compiled on every runner. Its distinct licensed material includes:
   "Local change" in the source:
   - `SDLControllerManager.java`: `pollInputDevices()` skips a device that disconnects
     between its two lookups.
-  - `SDLActivity.java`: a message box that is dismissed before its caller starts waiting
-    no longer blocks that caller for good.
+  - `SDLActivity.java`: message boxes are shown one at a time, and one that is dismissed
+    before its caller starts waiting no longer blocks that caller for good.
   - `HIDDeviceUSB.java`: USB report IDs are read unsigned, so an ID of 0x80 or more no
     longer overwrites the report type.
   - `HIDDeviceManager.java`: the USB unplug and permission handlers read the device map

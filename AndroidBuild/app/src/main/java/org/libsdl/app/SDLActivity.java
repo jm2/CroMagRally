@@ -1576,6 +1576,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         messageboxSelection, so a dismissal before the caller waits isn't lost. */
     private boolean messageboxDismissed;
 
+    /** Local change, not in SDL: held for a whole messagebox call, so a second call
+        can't reset messageboxDismissed or messageboxSelection under the first. */
+    private final Object messageboxCallLock = new Object();
+
     /**
      * This method is called by SDL using JNI.
      * Shows the messagebox from UI thread and block calling thread.
@@ -1587,6 +1591,22 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      * @return button id or -1.
      */
     public int messageboxShowMessageBox(
+            final int flags,
+            final String title,
+            final String message,
+            final int[] buttonFlags,
+            final int[] buttonIds,
+            final String[] buttonTexts,
+            final int[] colors) {
+
+        // Local change, not in SDL: one messagebox at a time. Overlapping calls shared
+        // the result and the dismissed flag, and a waiter could miss its own dismissal.
+        synchronized (messageboxCallLock) {
+            return messageboxShowAndWait(flags, title, message, buttonFlags, buttonIds, buttonTexts, colors);
+        }
+    }
+
+    private int messageboxShowAndWait(
             final int flags,
             final String title,
             final String message,
