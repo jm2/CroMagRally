@@ -22,6 +22,7 @@ import android.os.Looper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 
@@ -396,17 +397,18 @@ public class HIDDeviceManager {
 
     private void connectHIDDeviceUSB(UsbDevice usbDevice) {
         synchronized (this) {
-            int interface_mask = 0;
+            // Local change, not in SDL: a set, not a 32-bit mask. In Java 1 << 32 is 1,
+            // so interface 32 and up were taken for duplicates of lower interfaces.
+            HashSet<Integer> interface_ids = new HashSet<Integer>();
             for (int interface_index = 0; interface_index < usbDevice.getInterfaceCount(); interface_index++) {
                 UsbInterface usbInterface = usbDevice.getInterface(interface_index);
                 if (isHIDDeviceInterface(usbDevice, usbInterface)) {
                     // Check to see if we've already added this interface
                     // This happens with the Xbox Series X controller which has a duplicate interface 0, which is inactive
                     int interface_id = usbInterface.getId();
-                    if ((interface_mask & (1 << interface_id)) != 0) {
+                    if (!interface_ids.add(interface_id)) {
                         continue;
                     }
-                    interface_mask |= (1 << interface_id);
 
                     HIDDeviceUSB device = new HIDDeviceUSB(this, usbDevice, interface_index);
                     int id = device.getId();
