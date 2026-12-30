@@ -38,7 +38,7 @@ static fs::path FindGameData(const char *executablePath) {
 #if defined(__ANDROID__)
   char *prefPath = SDL_GetPrefPath("Pangea Software", "CroMagRally");
   if (prefPath) {
-    dataPath = fs::path(prefPath) / "Data";
+    dataPath = AndroidAssetExtractionRoot(fs::path(prefPath)) / "Data";
     SDL_free(prefPath);
     goto verify; // Jump to verification (lexically_normal + check)
   }
@@ -367,9 +367,11 @@ static void Boot(int argc, char **argv) {
   char *prefPath = SDL_GetPrefPath("Pangea Software", "CroMagRally");
   if (!prefPath)
     throw std::runtime_error("Couldn't locate Android asset storage.");
-  fs::path assetRoot(prefPath);
+  const fs::path prefRoot(prefPath);
   SDL_free(prefPath);
-  ExtractAndroidAssets(assetRoot);
+  // Before extracting: an old extraction in the pref path would shadow the APK's assets.
+  RemoveLegacyAndroidAssets(prefRoot);
+  ExtractAndroidAssets(AndroidAssetExtractionRoot(prefRoot));
 #endif
 
   fs::path dataPath = FindGameData(executablePath);

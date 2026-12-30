@@ -620,6 +620,18 @@ void TouchControls_PruneMissingFingers(TouchControllerState *state,
   }
 }
 
+void TouchControls_SyncContext(TouchControllerState *state,
+                               const TouchLayout *layout) {
+  if (!state || !layout)
+    return;
+  if (state->lastContext != layout->context) {
+    if (state->visible) {
+      TouchControls_ClearFingers(state);
+    }
+    state->lastContext = layout->context;
+  }
+}
+
 void TouchControls_Evaluate(TouchControllerState *state,
                             const TouchConfig *config,
                             const TouchLayout *layout) {
@@ -635,12 +647,9 @@ void TouchControls_Evaluate(TouchControllerState *state,
 
   // Switching between Menu and Racing while visible clears held fingers so a
   // racing button press cannot accidentally confirm/cancel a newly opened Pause menu.
-  if (state->lastContext != layout->context) {
-    if (state->visible) {
-      TouchControls_ClearFingers(state);
-    }
-    state->lastContext = layout->context;
-  }
+  // DoSDLMaintenance has already done this before the frame's touch events; this
+  // catches a switch made after them.
+  TouchControls_SyncContext(state, layout);
 
   memset(state->controlPressed, 0, sizeof(state->controlPressed));
   memset(&state->output, 0, sizeof(state->output));

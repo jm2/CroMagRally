@@ -236,6 +236,13 @@ void TouchControls_PruneMissingFingers(TouchControllerState *state,
                                        const TouchLiveFinger *liveFingers,
                                        int numLiveFingers, int maxGhostFrames);
 
+// Clear held fingers when the layout switches between Menu and Racing while the overlay is
+// visible, so a held racing button can't confirm or cancel a newly opened menu. Call it each
+// frame after the layout refresh and before that frame's touch events, so a tap on the new
+// layout in the same frame survives. Evaluate calls it too, for a switch later in the frame.
+void TouchControls_SyncContext(TouchControllerState *state,
+                               const TouchLayout *layout);
+
 // Evaluate active fingers against the current layout to produce output state.
 void TouchControls_Evaluate(TouchControllerState *state,
                             const TouchConfig *config,

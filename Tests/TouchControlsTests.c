@@ -606,12 +606,74 @@ static void TestSameFrameTapCrossDeviceAndPruning(void) {
   CHECK(!state.stickFingerActive);
 }
 
+// A tap on a newly opened menu in its first frame must survive the context switch,
+// while a finger held on a racing button is still cleared.
+static void TestTapInFirstMenuFrame(void) {
+  TouchControllerState state;
+  TouchControls_Reset(&state);
+  TouchConfig cfg = {
+      .overlayMode = kTouchOverlayMode_Auto,
+      .racingLayout = kTouchRacingLayout_WheelStick,
+      .autoGas = false,
+      .opacity = kTouchOpacity_Medium,
+      .scale = kTouchScale_Medium,
+  };
+  TouchSafeInsets insets = {0, 0, 0, 0};
+  TouchLayout menuLayout, raceLayout;
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Menu, &cfg,
+                              &menuLayout);
+  TouchControls_ComputeLayout(854.0f, 480.0f, &insets, kTouchContext_Racing,
+                              &cfg, &raceLayout);
+
+  // Reveal the overlay, then race.
+  CHECK(TouchControls_HandleFingerDown(&state, &cfg, &menuLayout, 1,
+                                       SDL_TOUCH_DEVICE_DIRECT, "", 99, 0.5f,
+                                       0.5f));
+  TouchControls_HandleFingerUp(&state, 1, 99);
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
+  TouchControls_SyncContext(&state, &raceLayout);
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+
+  // Hold Pause: the game opens the pause menu.
+  const TouchButtonSpec *pauseBtn = FindButton(&raceLayout, kTouchControl_Pause);
+  CHECK(pauseBtn != NULL);
+  CHECK(TouchControls_HandleFingerDown(
+      &state, &cfg, &raceLayout, 1, SDL_TOUCH_DEVICE_DIRECT, "", 2,
+      pauseBtn->cx / raceLayout.logicalWidth + 0.5f,
+      pauseBtn->cy / raceLayout.logicalHeight + 0.5f));
+  TouchControls_Evaluate(&state, &cfg, &raceLayout);
+  CHECK(state.output.pause);
+
+  // The menu's first frame, in DoSDLMaintenance's order: the layout switches, then
+  // that frame's events tap Confirm, then Evaluate.
+  TouchControls_SyncContext(&state, &menuLayout);
+  for (int i = 0; i < TOUCH_MAX_FINGERS; i++)
+    CHECK(!state.fingers[i].active); // the held Pause finger is gone
+  const TouchButtonSpec *okBtn = FindButton(&menuLayout, kTouchControl_MenuConfirm);
+  CHECK(okBtn != NULL);
+  CHECK(TouchControls_HandleFingerDown(
+      &state, &cfg, &menuLayout, 1, SDL_TOUCH_DEVICE_DIRECT, "", 3,
+      okBtn->cx / menuLayout.logicalWidth + 0.5f,
+      okBtn->cy / menuLayout.logicalHeight + 0.5f));
+  TouchControls_HandleFingerUp(&state, 1, 3);
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
+  CHECK(state.output.uiConfirm);
+  CHECK(!state.output.pause);
+
+  // Lifting the old Pause finger later presses nothing.
+  TouchControls_HandleFingerUp(&state, 1, 2);
+  TouchControls_SyncContext(&state, &menuLayout);
+  TouchControls_Evaluate(&state, &cfg, &menuLayout);
+  CHECK(!state.output.uiConfirm && !state.output.uiBack);
+}
+
 int main(void) {
   TestDeviceFiltering();
   TestActivationAndHiding();
   TestMenuAndRacingContexts();
   TestFloatingStickArrowsAndAutoGas();
   TestSameFrameTapCrossDeviceAndPruning();
+  TestTapInFirstMenuFrame();
   printf("PASS: TouchControlsTests\n");
   return 0;
 }

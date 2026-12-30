@@ -271,7 +271,9 @@ headers not compiled on every runner. Its distinct licensed material includes:
 - SDL's Android Java glue vendored under `AndroidBuild/app/src/main/java/org/libsdl/app/`
   (`SDLActivity.java`, `SDLControllerManager.java`, `HIDDevice*.java`, and siblings). This is
   part of SDL3 and is covered by the same zlib license reproduced in the SDL3 section above;
-  it ships compiled into the Android APK.
+  it ships compiled into the Android APK. `SDLControllerManager.java` is altered here:
+  `pollInputDevices()` skips a device that disconnects between its two lookups, marked
+  "Local change" in the source. Carry it over when updating SDL until SDL has its own.
 
 ## Pomme
 

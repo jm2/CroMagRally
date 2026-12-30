@@ -530,17 +530,27 @@ if ($Run) {
 
         Write-Host "Waiting for device and package manager..."
         $DeviceReady = $false
-        for ($Attempt = 0; $Attempt -lt 180; $Attempt++) {
-            $DeviceState = (& adb get-state 2>$null)
-            $BootComplete = (& adb shell getprop sys.boot_completed 2>$null)
-            if ($DeviceState -eq "device" -and ([string]$BootComplete).Trim() -eq "1") {
-                & adb shell cmd package list packages *> $null
-                if ($LASTEXITCODE -eq 0) {
-                    $DeviceReady = $true
-                    break
+        # Windows PowerShell 5.1 turns a native command's redirected stderr into error records,
+        # which "Stop" makes fatal, and adb reports errors on stderr until the emulator is up.
+        # PowerShell 7 doesn't, but the wait is the same in both.
+        $SavedErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            for ($Attempt = 0; $Attempt -lt 180; $Attempt++) {
+                $DeviceState = (& adb get-state 2>$null)
+                $BootComplete = (& adb shell getprop sys.boot_completed 2>$null)
+                if ($DeviceState -eq "device" -and ([string]$BootComplete).Trim() -eq "1") {
+                    & adb shell cmd package list packages *> $null
+                    if ($LASTEXITCODE -eq 0) {
+                        $DeviceReady = $true
+                        break
+                    }
                 }
+                Start-Sleep -Seconds 1
             }
-            Start-Sleep -Seconds 1
+        }
+        finally {
+            $ErrorActionPreference = $SavedErrorActionPreference
         }
         if (-not $DeviceReady) {
             throw "Emulator did not become ready within 180 seconds."

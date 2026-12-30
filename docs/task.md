@@ -61,6 +61,8 @@ bot review before merge. Unchecked entries are open backlog items; checked entri
 - [x] Add a release-workflow failure test proving that a failed matrix job cannot leave a public empty or incomplete release.
 - [x] Generate a deterministic Android asset-manifest/content hash and use it to invalidate extracted assets instead of relying only on `GAME_VERSION` and one sentinel file.
 - [x] Test same-version Android reinstall/update behavior by changing an asset without bumping the marketing version and verifying the extracted bytes are refreshed.
+- [x] Extract Android assets into `ExtractedAssets/Data` in internal storage, not `Data`, which SDL searches before the APK: an update re-extracted the old bytes under the new content identity. Remove the `Data` that earlier versions left there, and test against SDL's lookup order.
+- [x] Leave out of the Android asset manifest the files that AGP's default `ignoreAssetsPattern` leaves out of the APK, which would otherwise fail extraction at every launch.
 
 ## Priority: resource and data hardening
 

@@ -68,6 +68,27 @@ def manifest_test(scratch):
         (assets / "RealData").rename(assets / "Data")
 
 
+def ignored_assets_test(scratch):
+    """The manifest omits what Android's default ignoreAssetsPattern leaves out of the APK."""
+    assets = scratch / "ignored-assets"
+    command = [CMAKE, f"-DASSETS_DIR={assets}", "-P", ROOT / "packaging/GenerateAssetManifest.cmake"]
+    write(assets / "Data/System/gamecontrollerdb.txt", "controllers")
+    write(assets / "Data/_file.bin", "files starting with an underscore are packaged")
+    run(command)
+    marker = assets / "Data/content.sha256"
+    before = marker.read_bytes()
+    expected = "Data/System/gamecontrollerdb.txt\nData/_file.bin\n"
+    assert (assets / "Data/files.txt").read_text() == expected
+    ignored = (".DS_Store", ".hidden/asset.bin", "_dir/asset.bin", "System/CVS/Entries",
+               "Thumbs.db", "System/PICASA.INI", "notes.scc", "Sub.SCC/asset.bin", "backup.bin~",
+               ".git/config", ".svn/entries")
+    for name in ignored:
+        write(assets / "Data" / name, "not packaged")
+    run(command)
+    assert (assets / "Data/files.txt").read_text() == expected, "manifest lists files the APK omits"
+    assert marker.read_bytes() == before, "files the APK omits changed the content identity"
+
+
 def wrapper_test(scratch, shell, script):
     repo = scratch / script
     repo.mkdir()
@@ -296,6 +317,7 @@ with tempfile.TemporaryDirectory(prefix="cmr-android-tests-", dir=os.environ.get
     scratch = Path(folder)
     run([EXTRACT_TEST, scratch])
     manifest_test(scratch)
+    ignored_assets_test(scratch)
     if os.name != "nt":
         wrapper_test(scratch, ["bash"], "build_android.sh")
         signing_wrapper_test(scratch, ["bash"], "build_android.sh")
