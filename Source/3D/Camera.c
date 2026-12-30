@@ -283,11 +283,14 @@ int		i;
 	}
 	else
 	{
+		const Boolean raceTick = !priming && !forceRefreshMode;		// not priming nor the pause menu's refresh (the loop sets forceRefreshMode)
+
 		for (i = 0; i < gNumLocalPlayers; i++)
 		{
 			gPlayerInfo[i].quickRearView = GetNeedState(kControlBit_RearView, i);
 
-			if (GetNewNeedState(kNeed_CameraMode, i))
+			if (raceTick												// a race tick...
+				&& GetLocalTickPress(i, kControlBit_CameraMode))	// ...handed this press (a frame may run several ticks or none)
 			{
 				gPlayerInfo[i].cameraMode++;
 				forceRefreshMode = true;

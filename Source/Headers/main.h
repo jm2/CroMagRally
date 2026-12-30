@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Pomme.h"
+#include "simtick.h"
 
 #define	MAX_PLAYERS			12
 #define	PLAYER_LIMIT_ORIGINAL	6		// the original game's grid and LAN: the default of the 6/12 players setting
@@ -116,7 +117,11 @@ void ToolBoxInit(void);
 void FadeOutArea(void);
 void MoveEverything(void);
 Boolean StepGameSimulation(Boolean showPauseScreen);
-Boolean AdvanceClientSimulation(Boolean showPauseScreen);
+int AdvanceClientSimulation(Boolean showPauseScreen, int maxSteps);
+int AdvanceClientSimulationOnClock(Boolean showPauseScreen, int maxSteps, float *outAlpha);
+void RaceClock_Reset(void);
+int RaceClock_TicksDue(void);
+float RaceClock_Alpha(void);
 Boolean IsGameSimulationComplete(void);
 void UpdateGameModeSpecifics(void);		// CMR7: shared by Main.c game loop and the client pause-menu lockstep
 void InitDefaultPrefs(void);

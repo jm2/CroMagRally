@@ -90,10 +90,42 @@ _Static_assert(sizeof(NetFrameEvent) == 8, "NetFrameEvent ABI");
 
 // Host input buffering and frame-event scheduling limits are wire invariants too: the
 // payload validator must agree with the producer on every accepted telemetry/event value.
-#define NET_INPUT_QUEUE_SIZE	128
-#define NET_MAX_INPUT_DEPTH	8
-#define NET_MAX_EVENT_LEAD	(NET_MAX_INPUT_DEPTH + 4)
-_Static_assert(NET_INPUT_QUEUE_SIZE <= 256, "queue depth must fit its uint8_t wire field");
+// They count race ticks (one host packet and one client input packet per tick, see
+// simtick.h) and cover the same wall-clock time as the original 60 Hz frame counts.
+#define NET_INPUT_QUEUE_SIZE	255											// ~2.1s of input: the most whose queueDepth (< size) fits uint8_t
+#define NET_MAX_INPUT_DEPTH	SIM_TICKS_FROM_60HZ(8)							// ~133ms
+#define NET_MAX_EVENT_LEAD	(NET_MAX_INPUT_DEPTH + SIM_TICKS_FROM_60HZ(4))	// ~200ms
+_Static_assert(NET_INPUT_QUEUE_SIZE < 256, "a queue depth past the limit must still fit its uint8_t wire field");
+_Static_assert(NET_MAX_INPUT_DEPTH <= 255, "target depth must fit its uint8_t wire field");
+
+// Per-tick factors that keep the 60 Hz tuning's per-second behaviour at SIM_TICK_HZ: a
+// factor x per 60 Hz frame becomes x^(60/SIM_TICK_HZ) per tick. Written out as literals
+// so every peer uses bit-identical values (no libm at run time); Tests/FixedTickTests.c
+// checks them against the formula.
+#if SIM_TICK_HZ == 120
+#define NET_SYNC_PULL_PER_TICK			0.10557281f		// 1 - (1 - 0.2)^(60/120): client rubber-band pull toward the host
+#define NET_SUB_ANALOG_DECAY_PER_TICK	0.94868330f		// 0.9^(60/120): host's coasting decay of a silent client's steering
+#elif SIM_TICK_HZ == 60
+#define NET_SYNC_PULL_PER_TICK			0.2f			// the 60 Hz tuning itself (A/B build)
+#define NET_SUB_ANALOG_DECAY_PER_TICK	0.9f
+#else
+#error "add NET_SYNC_PULL_PER_TICK and NET_SUB_ANALOG_DECAY_PER_TICK for this SIM_TICK_HZ"
+#endif
+
+#define NET_SUB_DECAY_AFTER		SIM_TICKS_FROM_60HZ(30)		// consecutive substituted ticks before a silent client's car coasts (~0.5s)
+
+// Host, on each tick a silent client's input is substituted (subStreak: how many in a row,
+// this one included). *coast starts as its last real steering and is carried from tick to
+// tick: held for NET_SUB_DECAY_AFTER ticks, then decaying toward 0, compounding. Returns
+// true once the car coasts (its pedals are released too).
+static inline bool NetSub_CoastSteering(OGLVector2D *coast, int subStreak)
+{
+	if (subStreak <= NET_SUB_DECAY_AFTER)
+		return false;
+	coast->x *= NET_SUB_ANALOG_DECAY_PER_TICK;
+	coast->y *= NET_SUB_ANALOG_DECAY_PER_TICK;
+	return true;
+}
 
 
 		/* HOST CONTROL INFO MESSAGE (CMR7) */
@@ -106,7 +138,7 @@ typedef struct
 	uint32_t			frameCounter;					// host frame (gHostSendCounter)
 	uint32_t			simTick;						// gSimulationFrame (diagnostic)
 	uint32_t			controlBits[MAX_PLAYERS];
-	uint32_t			controlBitsNew[MAX_PLAYERS];	// HOST-DERIVED edges (clients apply verbatim)
+	uint32_t			controlBitsNew[MAX_PLAYERS];	// presses this tick, as the host applied them (clients apply verbatim)
 	OGLVector2D			analogSteering[MAX_PLAYERS];
 	OGLPoint3D			syncPos[MAX_PLAYERS];			// Authoritative position from Host (rubber-band feed)
 	float				syncRotY[MAX_PLAYERS];			// Authoritative Y-Rotation (Heading)
@@ -131,7 +163,8 @@ typedef struct
 	uint8_t				pad;
 	uint32_t			inputSeq;						// monotonic, client-owned (was frameCounter)
 	uint32_t			lastHostFrameSeen;				// RTT/diagnostics
-	uint32_t			controlBits;
+	uint32_t			controlBits;					// held, or pressed since the previous packet
+	uint32_t			controlBitsNew;					// pressed since the previous packet (a subset of controlBits)
 	OGLVector2D			analogSteering;
 }NetClientControlInfoMessageType;
 _Static_assert(sizeof(NetClientControlInfoMessageType) <= kNSpMaxMessageLength, "client msg fits");
@@ -174,6 +207,8 @@ void HostSend_ControlInfoToClients(void);
 void ClientSend_ControlInfoToHost(void);
 void Client_PumpHostPackets(void);				// CMR7 Stage 3: non-blocking drain of host control packets into the client ring
 HostConsumeResult Client_ConsumeHostPacketFromRing(void);	// CMR7 Stage 3: pop one + apply via the verbatim handler
+int Client_GetBufferedHostFrames(void);			// host control packets (race ticks) waiting in the client ring
+void Client_ApplyLeadingHostMessages(void);		// apply the non-control host messages ahead of the next control packet
 Boolean Client_IsHoldBadgeVisible(void);		// CMR7 Stage 3: subtle net badge after ~250ms of host-packet absence
 Boolean Net_IsConnectionBadgeVisible(void);		// true when the in-game HUD should show a "connection degraded" hint (host or client)
 void ResetClientHostRing(void);					// CMR7 Stage 3: clear the client host-packet ring between net games

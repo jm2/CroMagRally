@@ -29,3 +29,29 @@ float ResolveAnalogInput(KeyState keyboardState, bool allowKeyboard,
 
   return gamepadOpen ? gamepadValue : 0.0f;
 }
+
+void InputEdgeLatch_Reset(InputEdgeLatch* latch)
+{
+  latch->level = 0;
+  latch->pendingNew = 0;
+}
+
+void InputEdgeLatch_Sample(InputEdgeLatch* latch, uint32_t level)
+{
+  latch->pendingNew |= (level ^ latch->level) & level;
+  latch->level = level;
+}
+
+uint32_t InputEdgeLatch_Take(InputEdgeLatch* latch)
+{
+  uint32_t edges = latch->pendingNew;
+  latch->pendingNew = 0;
+  return edges;
+}
+
+uint32_t InputEdgeLatch_TakeUplink(InputEdgeLatch* latch, uint32_t* held)
+{
+  uint32_t edges = InputEdgeLatch_Take(latch);
+  *held = latch->level | edges;
+  return edges;
+}

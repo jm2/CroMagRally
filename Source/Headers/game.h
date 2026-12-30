@@ -87,6 +87,7 @@ extern float					gAutoFadeStartDist;
 extern float					gCameraStartupTimer;
 extern float					gFramesPerSecond;
 extern float					gFramesPerSecondFrac;
+extern float					gRenderFramesPerSecond;
 extern float					gGammaFadePercent;
 extern float					gGlobalTransparency;
 extern float					gReTagTimer;

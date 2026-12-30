@@ -35,6 +35,7 @@ long	gPrefsFolderDirID;
 uint32_t 	seed0 = 0, seed1 = 0, seed2 = 0;
 
 float	gFramesPerSecond, gFramesPerSecondFrac;
+float	gRenderFramesPerSecond = 60.0f;			// the rendered frame rate CalcFramesPerSecond measured last (races step gFramesPerSecond at the fixed tick)
 
 int		gNumPointers = 0;
 long	gRAMAlloced = 0;
@@ -472,8 +473,29 @@ unsigned long deltaTime;
 		gFramesPerSecond = gCommandLine.smokeFixedFPS;
 
 	gFramesPerSecondFrac = 1.0f/gFramesPerSecond;		// calc fractional for multiplication
+	gRenderFramesPerSecond = gFramesPerSecond;			// SetSimulationTickRate replaces gFramesPerSecond in races, not this
 
 	time = currTime;	// reset for next time interval
+}
+
+
+/********************* SET SIMULATION TICK RATE ****************************/
+//
+// Races: every simulation tick advances the same fixed dt on every machine (simtick.h),
+// whatever the display's frame rate. CalcFramesPerSecond still measures the rendered
+// frame rate, for menus and for animation done while drawing.
+//
+// --smoke-fixed-fps (local races only) replaces the tick rate, one tick per rendered frame.
+//
+
+void SetSimulationTickRate(void)
+{
+	if (gCommandLine.smokeFixedFPS && !gNetGameInProgress)
+		gFramesPerSecond = gCommandLine.smokeFixedFPS;
+	else
+		gFramesPerSecond = SIM_TICK_HZ;
+
+	gFramesPerSecondFrac = 1.0f/gFramesPerSecond;
 }
 
 

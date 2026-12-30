@@ -243,6 +243,147 @@ static void TestTextureConversion(void) {
                                    true, ramp8, ramp5, out));
 }
 
+// Builds an object's transform as UpdateObjectTransforms does: scale, rotate about y,
+// then translate.
+static void ObjectTransform(OGLMatrix4x4 *out, float scale, float rotY, float x,
+                            float y, float z) {
+  OGLMatrix4x4 s, r;
+  OGLMatrix4x4_SetScale(&s, scale, scale, scale);
+  OGLMatrix4x4_SetRotate_Y(&r, rotY);
+  r.value[M03] = x;
+  r.value[M13] = y;
+  r.value[M23] = z;
+  OGLMatrix4x4_Multiply(&s, &r, out);
+}
+
+static void CheckMatricesNear(const OGLMatrix4x4 *a, const OGLMatrix4x4 *b,
+                              float eps) {
+  for (int i = 0; i < 16; i++)
+    CHECK_NEAR(a->value[i], b->value[i], eps);
+}
+
+static void TestTransformInterpolation(void) {
+  OGLMatrix4x4 prev, cur, mid, expected, out;
+
+  /* ENDS AND MIDPOINT OF A MOVING, TURNING, GROWING OBJECT */
+
+  ObjectTransform(&prev, 2.0f, 0.10f, 100.0f, 10.0f, -50.0f);
+  ObjectTransform(&cur, 2.2f, 0.30f, 140.0f, 12.0f, -30.0f);
+
+  CHECK(OGL_InterpolateTransform(&prev, &cur, 0.0f, 500.0f, &out));
+  CheckMatricesNear(&out, &prev, 1e-4f);
+  CHECK(OGL_InterpolateTransform(&prev, &cur, 1.0f, 500.0f, &out));
+  CheckMatricesNear(&out, &cur, 1e-4f);
+
+  CHECK(OGL_InterpolateTransform(&prev, &cur, 0.5f, 500.0f, &mid));
+  ObjectTransform(&expected, 2.1f, 0.20f, 120.0f, 11.0f, -40.0f);
+  CHECK_NEAR(mid.value[M03], 120.0f, 1e-3f);
+  CHECK_NEAR(mid.value[M13], 11.0f, 1e-3f);
+  CHECK_NEAR(mid.value[M23], -40.0f, 1e-3f);
+  // Lerping the axes and restoring their length gives the halfway turn and size
+  // (exactly, for a turn about one axis).
+  CheckMatricesNear(&mid, &expected, 1e-4f);
+
+  /* OUT-OF-RANGE ALPHA CLAMPS */
+
+  CHECK(OGL_InterpolateTransform(&prev, &cur, -1.0f, 500.0f, &out));
+  CheckMatricesNear(&out, &prev, 1e-4f);
+  CHECK(OGL_InterpolateTransform(&prev, &cur, 7.0f, 500.0f, &out));
+  CheckMatricesNear(&out, &cur, 1e-4f);
+
+  /* SNAPS TO THE CURRENT TICK: TELEPORT, FAST SPIN, NOT FINITE */
+
+  ObjectTransform(&cur, 2.0f, 0.10f, 100.0f + 600.0f, 10.0f, -50.0f);
+  CHECK(!OGL_InterpolateTransform(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
+
+  ObjectTransform(&cur, 2.0f, 0.10f + 1.2f, 105.0f, 10.0f, -50.0f); // a wheel
+  CHECK(!OGL_InterpolateTransform(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
+
+  ObjectTransform(&cur, 2.0f, 0.10f, 105.0f, 10.0f, -50.0f);
+  prev.value[M23] = NAN;
+  CHECK(!OGL_InterpolateTransform(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
+
+  // Huge but finite axes: their lengths overflow to +inf (and a dot to NaN), so there
+  // is no sensible blend; snap rather than write NaN.
+  ObjectTransform(&prev, 1e20f, 0.10f, 100.0f, 10.0f, -50.0f);
+  ObjectTransform(&cur, 1e20f, 0.12f, 105.0f, 10.0f, -50.0f);
+  CHECK(!OGL_InterpolateTransform(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
+  ObjectTransform(&prev, 2.0f, 0.10f, 100.0f, 10.0f, -50.0f);
+  CHECK(!OGL_InterpolateTransform(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
+  CHECK(!OGL_InterpolateTransform(&cur, &prev, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &prev, sizeof(out)) == 0);
+}
+
+static void TestCameraInterpolation(void) {
+  OGLCameraPlacement prev = {{0, 100, 0}, {0, 0, 1000}, {0, 1, 0}};
+  OGLCameraPlacement cur = {{50, 110, 20}, {40, 0, 1100}, {0.6f, 0.8f, 0}};
+  OGLCameraPlacement out;
+
+  CHECK(OGL_InterpolateCameraPlacement(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK_NEAR(out.cameraLocation.x, 25.0f, 1e-4f);
+  CHECK_NEAR(out.cameraLocation.y, 105.0f, 1e-4f);
+  CHECK_NEAR(out.cameraLocation.z, 10.0f, 1e-4f);
+  CHECK_NEAR(out.pointOfInterest.x, 20.0f, 1e-4f);
+  CHECK_NEAR(out.pointOfInterest.z, 1050.0f, 1e-3f);
+  float upLen = sqrtf(out.upVector.x * out.upVector.x +
+                      out.upVector.y * out.upVector.y +
+                      out.upVector.z * out.upVector.z);
+  CHECK_NEAR(upLen, 1.0f, 1e-5f);
+  CHECK(out.upVector.x > 0.0f && out.upVector.x < 0.6f);
+
+  // Rear view / camera mode change: the camera jumps, so draw where it is now.
+  cur.cameraLocation.z = -2000.0f;
+  CHECK(!OGL_InterpolateCameraPlacement(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
+
+  // Up vector flipped over within the tick: nothing sensible between them.
+  cur = prev;
+  cur.upVector.y = -1.0f;
+  CHECK(!OGL_InterpolateCameraPlacement(&prev, &cur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &cur, sizeof(out)) == 0);
+
+  /* FIRST-PERSON CAMERA: THE POINT OF INTEREST IS 1 UNIT AHEAD OF THE EYE */
+
+  // Rear view flips it ~2 units, far under the snap distance; lerped, it would pass
+  // through the eye (a degenerate look-at), so draw where it looks now.
+  OGLCameraPlacement eyePrev = {{1000, 250, 2000}, {1000, 250, 2001}, {0, 1, 0}};
+  OGLCameraPlacement eyeCur = {{1000, 250, 2040}, {1000, 250, 2039}, {0, 1, 0}};
+  CHECK(!OGL_InterpolateCameraPlacement(&eyePrev, &eyeCur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &eyeCur, sizeof(out)) == 0);
+  CHECK(!OGL_InterpolateCameraPlacement(&eyeCur, &eyePrev, 0.25f, 500.0f, &out));
+  CHECK(memcmp(&out, &eyePrev, sizeof(out)) == 0);
+
+  // A sharp quarter turn (more than 45 degrees in one tick) snaps too.
+  eyeCur.pointOfInterest = (OGLPoint3D){1001, 250, 2040};
+  CHECK(!OGL_InterpolateCameraPlacement(&eyePrev, &eyeCur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &eyeCur, sizeof(out)) == 0);
+
+  // A normal small turn while driving still blends, looking between the two.
+  const float turn = 0.05f; // radians in one tick
+  eyeCur.pointOfInterest = (OGLPoint3D){1000 + sinf(turn), 250, 2040 + cosf(turn)};
+  CHECK(OGL_InterpolateCameraPlacement(&eyePrev, &eyeCur, 0.5f, 500.0f, &out));
+  CHECK_NEAR(out.cameraLocation.z, 2020.0f, 1e-3f);
+  float lx = out.pointOfInterest.x - out.cameraLocation.x;
+  float lz = out.pointOfInterest.z - out.cameraLocation.z;
+  CHECK_NEAR(atan2f(lx, lz), turn * 0.5f, 1e-3f);
+  CHECK(sqrtf(lx * lx + lz * lz) > 0.99f);
+
+  // A zero-length look (point of interest on the eye) or one that isn't finite: snap.
+  eyeCur.pointOfInterest = eyeCur.cameraLocation;
+  CHECK(!OGL_InterpolateCameraPlacement(&eyePrev, &eyeCur, 0.5f, 500.0f, &out));
+  CHECK(memcmp(&out, &eyeCur, sizeof(out)) == 0);
+  OGLCameraPlacement farPrev = {{0, 0, 0}, {2e19f, 0, 0}, {0, 1, 0}};
+  OGLCameraPlacement farCur = {{0, 0, 0}, {2e19f, 0, 1e18f}, {0, 1, 0}};
+  CHECK(!OGL_InterpolateCameraPlacement(&farPrev, &farCur, 0.5f, INFINITY,
+                                        &out)); // its length overflows
+  CHECK(memcmp(&out, &farCur, sizeof(out)) == 0);
+}
+
 // The 16-bit terrain path must hold exactly the texels the RGBA8 path produced:
 // expanding each 5551 channel back to 8 bits must reproduce the RGBA8 output
 // for every possible 1555 input, with and without gamma, opaque or not.
@@ -399,6 +540,8 @@ int main(void) {
   TestNormalMatrix();
   TestLightDirectionTransform();
   TestTextureConversion();
+  TestTransformInterpolation();
+  TestCameraInterpolation();
   TestTexture1555To5551MatchesRGBA8();
   TestOpaqueTextureDetection();
   TestAlphaTestCannotDiscard();

@@ -175,6 +175,7 @@ Boolean NetValidateClientControlPayload(const NetClientControlInfoMessageType* m
 		&& message->playerNum < numRealPlayers
 		&& (message->pauseState == 0 || message->pauseState == 1)
 		&& (message->controlBits & ~validControlBits) == 0
+		&& (message->controlBitsNew & ~message->controlBits) == 0		// a press is also sent as held
 		&& isfinite(message->analogSteering.x)
 		&& isfinite(message->analogSteering.y)
 		&& message->analogSteering.x >= -1.0f

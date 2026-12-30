@@ -181,16 +181,21 @@ static Boolean AreAllPlayersSynced(void)
 // CMR7 host-side input control. The host NEVER blocks on a client's radio: client input
 // packets are drained (non-blocking) into per-client queues by Host_PumpClientInputs, then
 // resolved each host frame by Host_ConsumeClientInputs, which SUBSTITUTES held input on an
-// underrun and COALESCES a backlog down to the per-client adaptive depth D_i. Edge bits
-// (controlBits_New) are derived host-side with the engine's own formula. This replaces the
-// old blocking, 4-strike HostReceive busy-spin.
+// underrun and COALESCES a backlog down to the per-client adaptive depth D_i. Presses
+// (controlBits_New) are the ones each packet carries (controlBitsNew), as the client's own
+// edge latch caught them: the uplink is TCP, so every packet is applied once, singly or
+// coalesced, and no press is lost or repeated. This replaces the old blocking, 4-strike
+// HostReceive busy-spin.
 //
 
+// Counts below are race ticks (one client input packet per tick, see simtick.h), scaled from
+// their 60 Hz tuning so they cover the same wall-clock time.
 #define HOST_PACKET_BUDGET_PER_PUMP	64		// bound each pump; excess stays in TCP for a later pump
-#define JITTER_WINDOW		128					// inter-arrival samples kept for the depth controller
+#define JITTER_WINDOW		SIM_TICKS_FROM_60HZ(128)	// inter-arrival samples kept for the depth controller (~2s)
 #define GRACE_RETRIES		2					// bounded re-poll attempts (~1ms each) before substituting
-#define SUB_DECAY_AFTER		30					// consecutive substituted frames before neutral decay
-#define MAX_SAMPLE_BURST	3					// wall-clock sampler max packets emitted per call
+#define GRACE_MIN_INTERVAL	(1.0 / 60.0)		// ...at most once per 60 Hz frame however many ticks a frame runs
+#define MAX_SAMPLE_BURST	SIM_TICKS_FROM_60HZ(3)		// wall-clock sampler max packets emitted per call
+#define DEPTH_DECAY_SECONDS	(2.0f * 60.0f / SIM_TICK_HZ)	// one tick less depth per this, as one 60 Hz frame per 2s
 
 typedef struct {
 	int head;
@@ -200,10 +205,11 @@ typedef struct {
 
 static PacketQueue sHostInputQueues[MAX_PLAYERS];
 
-// Last REAL input applied per client: edge-derivation baseline + ack source. NOT decayed.
+// Last REAL input applied per client: held while substituting + ack source. NOT decayed.
 typedef struct {
-	uint32_t	controlBits;		// last REAL bits (edge baseline; never touched by decay)
-	OGLVector2D	analogSteering;		// last REAL analog (held while substituting)
+	uint32_t	controlBits;		// last REAL bits (held while substituting; never touched by decay)
+	OGLVector2D	analogSteering;		// last REAL analog
+	OGLVector2D	coastSteering;		// analog applied while substituting: the last real one, held, then decaying (NetSub_CoastSteering)
 	uint8_t		pauseState;			// last REAL pause (HELD on substitute -> never spurious unpause)
 	uint32_t	lastAppliedSeq;		// == ackInputSeq broadcast; stale rule: seq <= this -> discard
 	Boolean		valid;				// false until first real input applied this race
@@ -294,12 +300,6 @@ static int Queue_Count(int playerNum)
 	int n = q->tail - q->head;
 	if (n < 0) n += NET_INPUT_QUEUE_SIZE;
 	return n;
-}
-
-// Engine edge-derivation formula (InputControlBits.c:145): newly-pressed bits this step.
-static inline uint32_t Host_DeriveEdges(uint32_t prevBits, uint32_t newBits)
-{
-	return (newBits ^ prevBits) & newBits;
 }
 
 // Clear ALL per-process net state that must NOT survive from one net game to the next.
@@ -1034,6 +1034,9 @@ static bool UpdateNetSequenceOnce(Boolean runFrameTicks)
 						// client char-type). Clients no longer lower it here — they adopt the host's
 						// finalized value, broadcast once in the level-prep kNetSyncMessage, so the
 						// negotiation is symmetric instead of each machine racing its own partial minimum.
+						// CMR9: informational only. Races step at the fixed SIM_TICK_HZ on every peer
+						// and each renders at its own display rate, so nothing paces to this anymore;
+						// the wire fields stay for diagnostics and protocol stability.
 						if (gIsNetworkHost && mess->refreshRate > 0 && mess->refreshRate < gTargetFPS)
 						{
 							gTargetFPS = mess->refreshRate;
@@ -1573,9 +1576,11 @@ short							i;
 	gHostOutMess.h.what 		= kNetHostControlInfoMessage;			// set message type
 	gHostOutMess.h.messageLen 	= sizeof(gHostOutMess);						// set size of message
 
+	SetSimulationTickRate();											// every host packet is one fixed race tick (simtick.h)
+
 	gHostOutMess.frameCounter	= gHostSendCounter++;					// send the frame counter & inc
-	gHostOutMess.fps 			= gFramesPerSecond;						// fps
-	gHostOutMess.fpsFrac		= gFramesPerSecondFrac;					// fps frac
+	gHostOutMess.fps 			= gFramesPerSecond;						// fps (SIM_TICK_HZ)
+	gHostOutMess.fpsFrac		= gFramesPerSecondFrac;					// fps frac (the tick's dt, as the host steps it)
 	gHostOutMess.randomSeed		= MyRandomLong();						// send the host's current random value for sync verification
 
 	gHostOutMess.simTick		= gSimulationFrame;
@@ -1583,7 +1588,7 @@ short							i;
 	for (i = 0; i < MAX_PLAYERS; i++)								// control bits
 	{
 		gHostOutMess.controlBits[i] = gPlayerInfo[i].controlBits;
-		gHostOutMess.controlBitsNew[i] = gPlayerInfo[i].controlBits_New;	// host-derived edges (Host_ConsumeClientInputs / GetLocalKeyState / AI)
+		gHostOutMess.controlBitsNew[i] = gPlayerInfo[i].controlBits_New;	// this tick's presses (Host_ConsumeClientInputs / GetLocalKeyState / AI)
 		gHostOutMess.analogSteering[i] = gPlayerInfo[i].analogSteering;
 
 		if (gPlayerInfo[i].isComputer)
@@ -1676,7 +1681,7 @@ static Boolean Client_InGame_HandleHostControlInfoMessage(NetHostControlInfoMess
 		if (gPlayerInfo[i].objNode)
 		{
 			ObjNode *car = gPlayerInfo[i].objNode;
-			const float kSyncFactor = 0.2f;
+			const float kSyncFactor = NET_SYNC_PULL_PER_TICK;		// 0.2 per 60 Hz frame, at the race tick rate
 			const float kPI = 3.14159265f;
 			const float kPI2 = 6.28318530f;
 
@@ -1708,17 +1713,18 @@ static Boolean Client_InGame_HandleHostControlInfoMessage(NetHostControlInfoMess
 //
 // CMR7 Stage 3: the client no longer blocks waiting for the host's per-frame control
 // packet. Net_Pump drains every readable host packet (non-blocking) into this ordered
-// 32-slot ring (~530ms @60fps); the PlayArea loop then consumes up to K_max per render
-// frame, applying each via the VERBATIM Client_InGame_HandleHostControlInfoMessage and
-// stepping the sim once per applied packet. An empty ring => hold-last-frame.
+// ring (~530ms of race ticks); the PlayArea loop then consumes as many as its own race
+// clock says are due (plus a bounded catch-up, see ClientPlayout_Plan), applying each via
+// the VERBATIM Client_InGame_HandleHostControlInfoMessage and stepping the sim once per
+// applied packet. An empty ring => hold-last-frame.
 //
 // The ring is NEVER drained past full: unread bytes stay in the kernel socket buffer
 // (TCP backpressure) so a host control packet is never dropped — dropping a middle packet
 // would make the next one trip the handler's lost-packet fatal (frameCounter > counter).
 //
 
-#define CLIENT_HOST_RING_SIZE	32
-#define CLIENT_HOLD_BADGE_TICKS	15				// 250ms @60Hz of continuous host absence => show badge
+#define CLIENT_HOST_RING_SIZE	SIM_TICKS_FROM_60HZ(32)	// one host packet per race tick: ~530ms
+#define CLIENT_HOLD_BADGE_TICKS	15				// 250ms of continuous host absence => show badge (TickCount() is a 60 Hz wall clock, not race ticks)
 
 // A ring slot carries EITHER a host control packet OR a verbatim copy of a non-control host
 // message (e.g. kNSpPlayerLeft), so BOTH are applied in exact host-stream (TCP) order during
@@ -1876,6 +1882,37 @@ HostConsumeResult Client_ConsumeHostPacketFromRing(void)
 }
 
 //
+// Apply the non-control host messages at the head of the ring, up to the next control packet.
+// Nothing is applied out of stream order: every control packet before them has been applied,
+// and none after. The playout only plans control packets, so without this a frame with no
+// tick due (or a host that sends no control packet for a while) would leave them queued, and
+// a ring full of them would stop the pump (and so the next control packet) for good.
+//
+void Client_ApplyLeadingHostMessages(void)
+{
+	while (gIsNetworkClient && gNetGameInProgress && !IsGameSimulationComplete()	// as the catch-up loop: nothing after the end
+		&& sClientHostRing.head != sClientHostRing.tail
+		&& sClientHostRing.slots[sClientHostRing.head].kind == kRingEntry_Other)
+	{
+		Client_ConsumeHostPacketFromRing();				// dispatches it (reported as Dup: no sim step)
+	}
+}
+
+//
+// How many host control packets (race ticks) are waiting in the ring.
+//
+int Client_GetBufferedHostFrames(void)
+{
+	int count = 0;
+	for (int i = sClientHostRing.head; i != sClientHostRing.tail; i = (i + 1) % CLIENT_HOST_RING_SIZE)
+	{
+		if (sClientHostRing.slots[i].kind == kRingEntry_Control)
+			count++;
+	}
+	return count;
+}
+
+//
 // True once no host packet has arrived for ~250ms of continuous absence. Keyed on ARRIVAL
 // time (not stepped==0) so a frame that only popped duplicates still counts as having
 // "heard" the host. Suppressed during the start-light countdown.
@@ -1947,8 +1984,9 @@ void ClientSend_ControlInfoToHost(void)
 	gClientOutMess.pauseState		= gPlayerInfo[gMyNetworkPlayerNum].net.pauseState;
 	gClientOutMess.inputSeq			= gClientSendCounter[gMyNetworkPlayerNum]++;	// monotonic, client-owned
 	gClientOutMess.lastHostFrameSeen= gHostSendCounter;							// RTT/diagnostics
-	gClientOutMess.controlBits 		= gPlayerInfo[gMyNetworkPlayerNum].controlBits;
-	gClientOutMess.analogSteering	= gPlayerInfo[gMyNetworkPlayerNum].analogSteering;
+	TakeLocalUplinkInput(gMyNetworkPlayerNum,									// as read locally (presses latched until sent)
+						 &gClientOutMess.controlBits, &gClientOutMess.controlBitsNew,
+						 &gClientOutMess.analogSteering);
 
 			/* SEND IT */
 
@@ -2031,12 +2069,13 @@ static int CompareFloatAsc(const void* a, const void* b)
 	return (fa < fb) ? -1 : ((fa > fb) ? 1 : 0);
 }
 
-// Commit a real applied packet as the new edge-derivation baseline + ack source.
+// Commit a real applied packet as the held input + ack source.
 static void Host_CommitApplied(int i, const NetClientControlInfoMessageType* m)
 {
 	HostClientInputState* S = &sLastApplied[i];
 	S->controlBits		= m->controlBits;
 	S->analogSteering	= m->analogSteering;
+	S->coastSteering	= m->analogSteering;
 	S->pauseState		= m->pauseState;
 	S->lastAppliedSeq	= m->inputSeq;
 	S->valid			= true;
@@ -2047,7 +2086,7 @@ static void Host_CommitApplied(int i, const NetClientControlInfoMessageType* m)
 // Recompute the P95-jitter-derived baseline depth (<=4Hz) and slowly decay the target depth.
 static void Host_UpdateDepth(int i)
 {
-	double F = (gTargetFPS > 0) ? (1.0 / gTargetFPS) : (1.0 / 60.0);
+	double F = SIM_TICK_SECONDS;						// one client input packet per race tick
 	double now = (double) SDL_GetPerformanceCounter() / (double) SDL_GetPerformanceFrequency();
 
 	if (now - sDepth[i].baselineSec >= 0.25)			// throttle the recompute to <=4Hz
@@ -2070,7 +2109,7 @@ static void Host_UpdateDepth(int i)
 			float p95 = tmp[idx];
 			int dbase = (int) ceilf(p95 / (float) F) + 1;
 			if (dbase < 1) dbase = 1;
-			if (dbase > 8) dbase = 8;
+			if (dbase > NET_MAX_INPUT_DEPTH) dbase = NET_MAX_INPUT_DEPTH;
 
 			sDepth[i].baselineDepth = (uint8_t) dbase;
 			if (dbase > (int) sDepth[i].targetDepth)
@@ -2079,9 +2118,9 @@ static void Host_UpdateDepth(int i)
 		sDepth[i].baselineSec = now;
 	}
 
-	// Decay one frame per 2s while above the live baseline and above the floor.
+	// Decay one tick per DEPTH_DECAY_SECONDS while above the live baseline and above the floor.
 	sDepth[i].decayAccumSec += (float) F;
-	if (sDepth[i].decayAccumSec >= 2.0f
+	if (sDepth[i].decayAccumSec >= DEPTH_DECAY_SECONDS
 		&& sDepth[i].targetDepth > sDepth[i].baselineDepth
 		&& sDepth[i].targetDepth > 1)
 	{
@@ -2110,8 +2149,16 @@ void Host_ConsumeClientInputs(void)
 		(1u << kControlBit_Forward) | (1u << kControlBit_Backward) | (1u << kControlBit_Brakes);
 
 			/* BOUNDED GRACE: re-poll a couple of times to catch near-miss kernel-buffered packets */
+	//
+	// A rendered frame can run several race ticks back to back; only the first wait in each
+	// ~60 Hz frame is worth it (the later ticks' packets aren't due yet anyway), so the host
+	// never sleeps more than it did when it stepped once per frame.
 
-	for (int g = 0; g < GRACE_RETRIES; g++)
+	static double sNextGraceSec = 0.0;
+	double nowSec = (double) SDL_GetPerformanceCounter() / (double) SDL_GetPerformanceFrequency();
+	int graceRetries = (nowSec >= sNextGraceSec) ? GRACE_RETRIES : 0;
+
+	for (int g = 0; g < graceRetries; g++)
 	{
 		Boolean anyEmpty = false;
 		for (int i = 0; i < MAX_PLAYERS; i++)
@@ -2127,6 +2174,7 @@ void Host_ConsumeClientInputs(void)
 		if (!anyEmpty)
 			break;
 		SDL_Delay(1);
+		sNextGraceSec = nowSec + GRACE_MIN_INTERVAL;
 		Net_Pump();									// re-drain (host branch pumps client inputs into the queues)
 	}
 
@@ -2155,21 +2203,17 @@ void Host_ConsumeClientInputs(void)
 
 			gPlayerInfo[i].controlBits		= S->valid ? S->controlBits : 0;
 			gPlayerInfo[i].controlBits_New	= 0;								// no new edges while silent
-			gPlayerInfo[i].analogSteering	= S->valid ? S->analogSteering : (OGLVector2D){0,0};
 			gPlayerInfo[i].net.pauseState	= S->valid ? S->pauseState : 0;		// HELD: a radio blip never spuriously unpauses
 
 			if (S->subStreak < 0xFFFF)
 				S->subStreak++;
 
-			if (S->subStreak > SUB_DECAY_AFTER)
-			{
-				// Graceful coast: decay the APPLIED bits/analog ONLY. Leave S->controlBits (the
-				// edge baseline) intact so a still-held button does not re-fire as a NEW edge on
-				// recovery (which would double-fire e.g. a weapon throw).
-				gPlayerInfo[i].analogSteering.x *= 0.9f;
-				gPlayerInfo[i].analogSteering.y *= 0.9f;
+			// Graceful coast: decay the APPLIED bits/analog ONLY. S->controlBits and
+			// S->analogSteering stay the last real input. The steering decays in
+			// S->coastSteering, from one substituted tick to the next, toward 0.
+			if (NetSub_CoastSteering(&S->coastSteering, S->subStreak))
 				gPlayerInfo[i].controlBits &= ~kMovementBits;
-			}
+			gPlayerInfo[i].analogSteering	= S->valid ? S->coastSteering : (OGLVector2D){0,0};
 
 			sInputFlags[i] |= INPUT_FLAG_SUBSTITUTED;
 			if (sDepth[i].targetDepth < NET_MAX_INPUT_DEPTH)
@@ -2179,10 +2223,9 @@ void Host_ConsumeClientInputs(void)
 
 		if (B > D + 1)
 		{
-					/* ---- COALESCE down to D: OR-merge per-step edges, apply the newest ---- */
+					/* ---- COALESCE down to D: OR-merge the packets' presses, apply the newest ---- */
 
 			int toPop = B - D;
-			uint32_t prev = S->controlBits;
 			uint32_t merged = 0;
 			NetClientControlInfoMessageType last;
 			memset(&last, 0, sizeof(last));
@@ -2191,8 +2234,7 @@ void Host_ConsumeClientInputs(void)
 			{
 				p = Queue_Peek(i);
 				if (!p) break;
-				merged |= Host_DeriveEdges(prev, p->controlBits);	// preserve EVERY press across the window
-				prev = p->controlBits;
+				merged |= p->controlBitsNew;						// preserve EVERY press across the window
 				last = *p;
 				Queue_Pop(i);
 			}
@@ -2211,7 +2253,7 @@ void Host_ConsumeClientInputs(void)
 
 			p = Queue_Peek(i);
 			gPlayerInfo[i].controlBits		= p->controlBits;
-			gPlayerInfo[i].controlBits_New	= Host_DeriveEdges(S->controlBits, p->controlBits);
+			gPlayerInfo[i].controlBits_New	= p->controlBitsNew;
 			gPlayerInfo[i].analogSteering	= p->analogSteering;
 			gPlayerInfo[i].net.pauseState	= p->pauseState;
 
@@ -2228,8 +2270,8 @@ void Host_ConsumeClientInputs(void)
 //
 // Called once by the host right before the game loop. ResetNetGameTransientState() has
 // already zeroed the per-client state; here we seed each remote client's adaptive depth
-// from its WiFi/wired hint (wired -> D=2, WiFi -> D=6). The host slot and bots are left at
-// the default (0, treated as 1 by the consumer).
+// from its WiFi/wired hint (wired -> 2 frames' worth, WiFi -> 6, in race ticks). The host
+// slot and bots are left at the default (0, treated as 1 by the consumer).
 //
 
 void Host_InitInputControl(void)
@@ -2238,7 +2280,7 @@ void Host_InitInputControl(void)
 	{
 		if (i == gMyNetworkPlayerNum || gPlayerInfo[i].isComputer)
 			continue;
-		sDepth[i].targetDepth = (sClientConnectionHint[i] == 1) ? 6 : 2;
+		sDepth[i].targetDepth = (sClientConnectionHint[i] == 1) ? SIM_TICKS_FROM_60HZ(6) : SIM_TICKS_FROM_60HZ(2);
 	}
 }
 
@@ -2246,36 +2288,35 @@ void Host_InitInputControl(void)
 /*************** SAMPLE AND SEND LOCAL INPUT (CLIENT, WALL-CLOCK) ***********************/
 //
 // CMR7 (G1): the client's uplink is paced by the wall clock, decoupled from host-packet
-// receipt, so a downlink stall never silences the uplink. Emits one input packet per F
-// seconds, bursting up to MAX_SAMPLE_BURST to refill the host's backlog after a stall, and
+// receipt, so a downlink stall never silences the uplink. Emits one input packet per race
+// tick, bursting up to MAX_SAMPLE_BURST to refill the host's backlog after a stall, and
 // resyncing after a long wall-clock gap (app suspend) to avoid a flood of stale packets.
+//
+// The caller reads the controls once per rendered frame (ReadKeyboard + GetLocalKeyState)
+// before calling this; presses are latched until a packet carries them, so a press reaches
+// the host exactly once however many packets this frame sends (TakeLocalUplinkInput).
+// *outSchedulePause is the pause request every packet carries.
 //
 
 void SampleAndSendLocalInput(Boolean* outSchedulePause)
 {
 	GAME_ASSERT(gIsNetworkClient);
 
-	double F = (gTargetFPS > 0) ? (1.0 / gTargetFPS) : (1.0 / 60.0);
+	double F = SIM_TICK_SECONDS;
 	double now = (double) SDL_GetPerformanceCounter() / (double) SDL_GetPerformanceFrequency();
 
 	if (sNextSampleTime == 0.0 || (now - sNextSampleTime) > 0.250)	// first call / suspend resync
 		sNextSampleTime = now;
 
+	gPlayerInfo[gMyNetworkPlayerNum].net.pauseState = *outSchedulePause;
+
 	int burst = 0;
 	while (now >= sNextSampleTime && burst < MAX_SAMPLE_BURST)
 	{
-		ReadKeyboard();
-		GetLocalKeyState();
-		// GetNewNeedStateAnyP is edge-triggered: OR into the caller's flag so a burst can't drop the edge.
-		if (GetNewNeedStateAnyP(kNeed_UIPause))
-			*outSchedulePause = true;
-		gPlayerInfo[gMyNetworkPlayerNum].net.pauseState = *outSchedulePause;
-
 		ClientSend_ControlInfoToHost();				// inputSeq = gClientSendCounter[me]++
 
 		sNextSampleTime += F;
 		burst++;
-		now = (double) SDL_GetPerformanceCounter() / (double) SDL_GetPerformanceFrequency();
 	}
 }
 

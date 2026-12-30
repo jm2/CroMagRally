@@ -34,6 +34,7 @@ extern	float VisualRandomFloat(void); // Now maps to LocalRNG
 uint16_t	RandomRange(unsigned short min, unsigned short max);
 extern	void ShowSystemErr_NonFatal(long err);
 void CalcFramesPerSecond(void);
+void SetSimulationTickRate(void);
 Boolean IsPowerOf2(int num);
 float RandomFloat2(void);
 float VisualRandomFloat2(void); // Now maps to LocalRNG

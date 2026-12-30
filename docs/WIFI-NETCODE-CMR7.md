@@ -12,9 +12,15 @@ play-test verification under the redesign).
 > implementation process, not the current state of the shipping code. See the current
 > source and `CHANGELOG.md` for implemented behavior.
 >
-> Current builds use the **CMR8** protocol cookie: readiness messages must initialize
-> their FPS and padding fields. Older peers are rejected during the handshake,
-> before entering vehicle selection or level loading.
+> Current builds use the **CMR9** protocol cookie. CMR8 added the rule that readiness
+> messages must initialize their FPS and padding fields; CMR9 makes every peer simulate
+> races at a fixed 120 Hz tick (`SIM_TICK_HZ`, `Source/Headers/simtick.h`), with one host
+> control packet and one client input packet per tick, while each peer renders at its own
+> display rate and draws between the last two ticks. The negotiated `targetFPS` (the
+> lowest display rate) is still exchanged but no longer paces anything, and the frame
+> counts below (queue depths, event lead, ring sizes) now count ticks, scaled to cover the
+> same wall-clock time. Older peers are rejected during the handshake, before entering
+> vehicle selection or level loading.
 >
 > **2026-09-22: six network players again.** `MAX_CLIENTS` is `MAX_PLAYERS` (6): the host
 > plus up to five clients, as in the original game. This plan was written while commit

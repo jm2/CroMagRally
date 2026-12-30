@@ -61,11 +61,12 @@ int gNetPort = 49959;
 
 // Per-socket non-blocking send ring (Stage 1). Absorbs whatever the kernel send buffer
 // can't take in one shot so the main thread never blocks retrying a slow/stalled peer.
-// 80 KB ~= 2s of host control msgs (628B @60pps at MAX_PLAYERS 12; ~0.9s at 144pps) or
-// ~25s of client msgs (~52B); a single max message (kNSpMaxMessageLength) always fits an
-// empty ring, so overflow only ever comes from sustained backlog -> the existing kick (host)
-// / terminate (client) path. One ring per client slot plus the client's own: ~1 MB per host.
-#define SEND_RING_CAPACITY 81920
+// 160 KB ~= 2s of host control msgs (628B per race tick at MAX_PLAYERS 12, SIM_TICK_HZ
+// packets a second) or ~25s of client msgs (~52B per tick); a single max message
+// (kNSpMaxMessageLength) always fits an empty ring, so overflow only ever comes from
+// sustained backlog -> the existing kick (host) / terminate (client) path. One ring per
+// client slot plus the client's own: ~2 MB per host.
+#define SEND_RING_CAPACITY (81920 * SIM_TICK_HZ / 60)
 #define MAX_APPLE_ADVERTISE_FAILURES 30
 
 typedef struct SendRing

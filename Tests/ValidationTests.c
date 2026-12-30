@@ -421,6 +421,13 @@ static void TestControlValidation(void)
 	message = ValidControlMessage();
 	message.analogSteering.y = 1.01f;
 	assert(!NetValidateClientControlPayload(&message, 1, 4));
+	message = ValidControlMessage();
+	message.controlBitsNew = message.controlBits;				// pressed this packet
+	assert(NetValidateClientControlPayload(&message, 1, 4));
+	message.controlBitsNew = 1u << kControlBit_Brakes;			// a press not also sent as held
+	assert(!NetValidateClientControlPayload(&message, 1, 4));
+	message.controlBitsNew = 1u << NUM_CONTROL_BITS;
+	assert(!NetValidateClientControlPayload(&message, 1, 4));
 }
 
 static NetHostControlInfoMessageType ValidHostControlMessage(void)

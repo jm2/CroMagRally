@@ -87,6 +87,9 @@ If you want to build the game **manually** instead, the rest of this document de
     opt into an installed SDL with `-DBUILD_SDL_FROM_SOURCE=OFF`; the installed package
     must provide a compatible `SDL3Config.cmake`.
     If you'd like to enable runtime sanitizers, append `-DSANITIZE=1` to the **first** `cmake` call above.
+    To build the 60 Hz race tick for an A/B comparison with the default 120 Hz, append `-DCMR_SIM_TICK_HZ=60`
+    (on the mobile builds, change the `SIM_TICK_HZ` default in `Source/Headers/simtick.h`). Every LAN peer must
+    use the same tick rate: a 60 Hz and a 120 Hz build can't join each other.
 1. The game gets built in `build/CroMagRally`. Enjoy!
 
 ## How to build for mobile (iOS / tvOS / Android)
