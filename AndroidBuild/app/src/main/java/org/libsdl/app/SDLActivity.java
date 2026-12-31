@@ -1572,6 +1572,14 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     /** Result of current messagebox. Also used for blocking the calling thread. */
     protected final int[] messageboxSelection = new int[1];
 
+    /** Local change, not in SDL: set once the messagebox is dismissed. Guarded by
+        messageboxSelection, so a dismissal before the caller waits isn't lost. */
+    private boolean messageboxDismissed;
+
+    /** Local change, not in SDL: held for a whole messagebox call, so a second call
+        can't reset messageboxDismissed or messageboxSelection under the first. */
+    private final Object messageboxCallLock = new Object();
+
     /**
      * This method is called by SDL using JNI.
      * Shows the messagebox from UI thread and block calling thread.
@@ -1591,7 +1599,26 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             final String[] buttonTexts,
             final int[] colors) {
 
-        messageboxSelection[0] = -1;
+        // Local change, not in SDL: one messagebox at a time. Overlapping calls shared
+        // the result and the dismissed flag, and a waiter could miss its own dismissal.
+        synchronized (messageboxCallLock) {
+            return messageboxShowAndWait(flags, title, message, buttonFlags, buttonIds, buttonTexts, colors);
+        }
+    }
+
+    private int messageboxShowAndWait(
+            final int flags,
+            final String title,
+            final String message,
+            final int[] buttonFlags,
+            final int[] buttonIds,
+            final String[] buttonTexts,
+            final int[] colors) {
+
+        synchronized (messageboxSelection) {
+            messageboxSelection[0] = -1;
+            messageboxDismissed = false;
+        }
 
         // sanity checks
 
@@ -1621,18 +1648,22 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // block the calling thread
 
+        // Local change, not in SDL: wait until the dismissal is recorded. A bare
+        // wait() missed a dismissal that came first, and blocked the caller for good.
         synchronized (messageboxSelection) {
             try {
-                messageboxSelection.wait();
+                while (!messageboxDismissed) {
+                    messageboxSelection.wait();
+                }
             } catch (InterruptedException ex) {
                 ex.printStackTrace();
                 return -1;
             }
+
+            // return selected value
+
+            return messageboxSelection[0];
         }
-
-        // return selected value
-
-        return messageboxSelection[0];
     }
 
     protected void messageboxCreateAndShow(Bundle args) {
@@ -1671,6 +1702,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             @Override
             public void onDismiss(DialogInterface unused) {
                 synchronized (messageboxSelection) {
+                    messageboxDismissed = true;
                     messageboxSelection.notify();
                 }
             }
@@ -1702,7 +1734,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             button.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    messageboxSelection[0] = id;
+                    synchronized (messageboxSelection) {
+                        messageboxSelection[0] = id;
+                    }
                     dialog.dismiss();
                 }
             });

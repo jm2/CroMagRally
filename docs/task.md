@@ -63,6 +63,7 @@ bot review before merge. Unchecked entries are open backlog items; checked entri
 - [x] Test same-version Android reinstall/update behavior by changing an asset without bumping the marketing version and verifying the extracted bytes are refreshed.
 - [x] Extract Android assets into `ExtractedAssets/Data` in internal storage, not `Data`, which SDL searches before the APK: an update re-extracted the old bytes under the new content identity. Remove the `Data` that earlier versions left there, and test against SDL's lookup order.
 - [x] Leave out of the Android asset manifest the files that AGP's default `ignoreAssetsPattern` leaves out of the APK, which would otherwise fail extraction at every launch.
+- [x] Fix four defects in SDL's vendored Android Java glue: a message box dismissed before its caller waits froze that caller, USB report IDs of 0x80 or more corrupted the request, the USB unplug and permission handlers read the device map without its lock, and interfaces numbered 32 or more were taken for duplicates. Each is marked "Local change" and listed in `THIRD-PARTY-LICENSES.md`.
 
 ## Priority: resource and data hardening
 

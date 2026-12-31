@@ -271,9 +271,19 @@ headers not compiled on every runner. Its distinct licensed material includes:
 - SDL's Android Java glue vendored under `AndroidBuild/app/src/main/java/org/libsdl/app/`
   (`SDLActivity.java`, `SDLControllerManager.java`, `HIDDevice*.java`, and siblings). This is
   part of SDL3 and is covered by the same zlib license reproduced in the SDL3 section above;
-  it ships compiled into the Android APK. `SDLControllerManager.java` is altered here:
-  `pollInputDevices()` skips a device that disconnects between its two lookups, marked
-  "Local change" in the source. Carry it over when updating SDL until SDL has its own.
+  it ships compiled into the Android APK. Four files are altered here, each change marked
+  "Local change" in the source:
+  - `SDLControllerManager.java`: `pollInputDevices()` skips a device that disconnects
+    between its two lookups.
+  - `SDLActivity.java`: message boxes are shown one at a time, and one that is dismissed
+    before its caller starts waiting no longer blocks that caller for good.
+  - `HIDDeviceUSB.java`: USB report IDs are read unsigned, so an ID of 0x80 or more no
+    longer overwrites the report type.
+  - `HIDDeviceManager.java`: the USB unplug and permission handlers read the device map
+    under the lock the SDL thread reads it under, and HID interfaces are deduplicated by
+    interface number, not a 32-bit mask.
+
+  Carry these over when updating SDL until SDL has its own.
 
 ## Pomme
 
